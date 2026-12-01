@@ -798,3 +798,16 @@
 .bm-stage + .bm-gen {
   margin-top: var(--space-md);
 }
+
+/* A section of a panel that stays folded until it is wanted. */
+.bm-more {
+  margin-top: var(--space-sm);
+  padding-top: var(--space-sm);
+  border-top: var(--border-width) solid var(--color-border);
+}
+.bm-more > summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13px;
+  margin-bottom: var(--space-xs);
+}

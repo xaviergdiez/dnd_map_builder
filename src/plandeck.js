@@ -234,7 +234,7 @@ export function deckFromPlan(plan, { cols, rows, layout = 'dungeon', seed, fill 
 
   let map = readMap({ ...EMPTY_MAP, cols: w, rows: h, floor, doors });
   if (fill) {
-    const grown = growDeck(map, { cols: w, rows: h, style: cavern ? 'caverns' : 'dungeon', seed: s });
+    const grown = growDeck(map, { cols: w, rows: h, style: cavern ? 'caves' : 'dungeon', seed: s });
     map = grown.map;
   }
 

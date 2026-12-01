@@ -160,8 +160,10 @@ const flood = (floor, start) => {
       // A door off the deck is a door onto nothing. readMap keeps doors and
       // floor apart, so nothing else would notice.
       assert.ok(d.floor[k], `${d.style}/${d.seed}: a door at ${k} is not on the floor`);
-      assert.ok(['wooden', 'iron', 'trapdoor'].includes(door.kind), 'a known door kind');
-      assert.equal(door.state, 'closed', 'a deck nobody has walked starts shut');
+      assert.ok(['wooden', 'iron', 'trapdoor', 'passage'].includes(door.kind), 'a known door kind');
+      // A cave's neck has nothing to shut: it starts open, and only the fog
+      // stops at it. Every real door starts shut.
+      assert.equal(door.state, door.kind === 'passage' ? 'open' : 'closed', 'a map nobody has walked starts shut');
       assert.ok(styleById(d.style).doorKinds.includes(door.kind),
         `${d.style} used a door kind it does not have`);
     }

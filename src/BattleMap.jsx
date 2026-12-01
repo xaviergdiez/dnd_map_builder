@@ -20,6 +20,7 @@ import {
 import { PENS, MARKS, LAYOUTS, PASSAGE_KINDS, readStroke, simplify, distanceToStroke, newStrokeId } from './sketchplan.js';
 import { planFromStrokes, describePlan } from './sketchread.js';
 import { deckFromPlan } from './plandeck.js';
+import { STOCK_EXAMPLES, stockExample, readExample, exampleFromMap, deckFromExample } from './wfc.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, TRIGGER_PRESETS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger,
@@ -2954,6 +2955,41 @@ export default function BattleMap({
       + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
   };
 
+  /* Growing the map from an example (wfc.js): the example is kept on the
+     sketch, so the map can be grown again from it with another seed after
+     this one has been replaced. */
+  const takeExample = (choice) => {
+    const ex = choice === 'painted' ? exampleFromMap(m) : readExample(stockExample(choice));
+    if (!ex) return;
+    if (ex.error) { setSketchMsg(ex.error); return; }
+    setSketch({ ...sketch, example: ex });
+    setSketchMsg(`${ex.name || 'The example'} is the example: ${ex.rows[0].length - 2} \u00d7 ${ex.rows.length - 2} squares. Grow the map from it.`);
+  };
+  const growFromExample = async () => {
+    const ex = sketch.example;
+    if (!ex) return;
+    if (Object.keys(m.floor).length && !await confirmInMap({
+      title: 'Replace the map?',
+      body: 'A map grown from the example takes the place of what is drawn here. The ground, the grid size, the calibration and'
+        + ' the example are kept. Undo brings this map back.',
+      yes: 'Grow it'
+    })) return;
+    const seed = (sketch.seed || '').trim() || newSeed();
+    const d = deckFromExample(ex, { cols: m.cols, rows: m.rows, seed });
+    if (d.error) { setSketchMsg(d.error); return; }
+    patch({
+      floor: d.floor, doors: d.doors, markers: {}, hazards: {}, start: null, obscuring: {}, light: {},
+      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: {},
+      sketch: { ...sketch, seed }
+    });
+    setSketchMsg(`Grew ${d.rooms} room${d.rooms === 1 ? '' : 's'} from ${ex.name || 'the example'} (seed ${seed}), from ${d.patterns} patterns`
+      + (d.joined ? `; ${d.joined} island${d.joined === 1 ? '' : 's'} joined by a corridor` : '')
+      + (d.split ? `; ${d.split} wide opening${d.split === 1 ? '' : 's'} given a door` : '')
+      + (d.merged ? `; ${d.merged} small room${d.merged === 1 ? '' : 's'} opened into the next` : '') + '.'
+      + (d.clipped ? ` Grown over the first ${d.cols} \u00d7 ${d.rows} squares of the grid.` : '')
+      + (d.share > 0.5 ? ' It came out open, one room more than half of it: try another seed.' : ''));
+  };
+
   /* Generates a floor with the same Gemini pipeline the portraits use. The
      GM describes the ground; the server wraps that in the clauses that make
      it a floor rather than a picture (top-down, seamless, flat light, no grid
@@ -4446,6 +4482,46 @@ export default function BattleMap({
               onClick={() => { setSketch({ ...sketch, strokes: [], plan: null, notes: [] }); setSketchMsg('Sketch cleared. Undo brings it back.'); }}>Clear the sketch</button>
           </div>
           {sketchMsg && <p className="bm-hint" role="status">{sketchMsg}</p>}
+
+          <details className="bm-more" open={Boolean(sketch.example)}>
+            <summary>Grow from an example <span className="bm-hint">a warren or a ruin, grown from a few painted rooms</span></summary>
+            <p className="bm-hint">
+              Paint a few rooms the way the whole map should look (up to 24 squares a side, on an empty map) or take a stock
+              one, and the map is grown from it: rooms the size you painted them, walls as thick, doors the way they sit. It
+              copies the texture, not a plan, so it suits warrens and ruins; for a map with a shape in mind, draw it above.
+            </p>
+            <div className="bm-bar">
+              <button type="button" className="bm-btn ghost" disabled={!Object.keys(m.floor).length}
+                onClick={() => takeExample('painted')}>Take what is painted</button>
+              <select value="" aria-label="A stock example" onChange={(e) => { if (e.target.value) takeExample(e.target.value); }}>
+                <option value="">or a stock example{'\u2026'}</option>
+                {STOCK_EXAMPLES.map((ex) => <option key={ex.id} value={ex.id} title={ex.note}>{ex.name}</option>)}
+              </select>
+            </div>
+            {sketch.example && (() => {
+              const ex = sketch.example;
+              const sq = 6;
+              return (<>
+                <div className="bm-bar">
+                  <svg width={ex.rows[0].length * sq} height={ex.rows.length * sq} role="img"
+                    aria-label={`The example, ${ex.rows[0].length - 2} by ${ex.rows.length - 2} squares`} style={{ background: '#05070b', borderRadius: 3 }}>
+                    {ex.rows.flatMap((row, y) => [...row].map((ch, x) => (ch === '#' ? null
+                      : <rect key={`${x},${y}`} x={x * sq} y={y * sq} width={sq} height={sq} fill={ch === '+' ? '#e8a33d' : '#7f93a8'} />)))}
+                  </svg>
+                  <span className="bm-hint">{ex.name || 'Example'}: {ex.rows[0].length - 2} {'\u00d7'} {ex.rows.length - 2} squares; doors:{' '}
+                    {(DOOR_KINDS.find((dk) => dk.id === ex.doorKind) || { name: ex.doorKind }).name.toLowerCase()}.</span>
+                </div>
+                <div className="bm-bar">
+                  <label className="bm-num"><span>Merge rooms smaller than</span>
+                    <input type="number" min="0" max="40" step="1" style={{ width: 60 }} aria-label="Merge rooms smaller than"
+                      value={ex.merge} onChange={(e) => setSketch({ ...sketch, example: readExample({ ...ex, merge: e.target.value }) || ex })} />
+                    <span>squares</span></label>
+                  <button type="button" className="bm-btn" onClick={growFromExample}>Grow the map</button>
+                  <button type="button" className="bm-btn ghost" onClick={() => setSketch({ ...sketch, example: null })}>Drop the example</button>
+                </div>
+              </>);
+            })()}
+          </details>
         </div>
       )}
 
