@@ -62,6 +62,35 @@ the door under the pointer to open, closed or jammed, and starts the overlay
 works with the toolbars hidden for the projector. A click with the Fog, Hazard
 or Marker tool lifts whatever is on the square.
 
+## Sketch a map
+
+The **Sketch** tool (first on Build) lets you draw what you mean instead of
+rolling seeds. Pick a pen over the map:
+
+- **Room**: draw a loop. One that fills its corners is a room, a rounder one a
+  chamber or cave of exactly the squares inside the line.
+- **Passage**: a line from one room to another, with doors or open.
+- **Wall**: a line across a room to split it, laid on the nearest grid lines.
+- **Mark**: touch a room for the start, an objective, a hazard or a feature
+  (treasure, trap); across a passage for a lock; on a wall for a door in it.
+- **Eraser**: click a stroke to take it off.
+
+The panel under the map says how the sketch was read. **Generate from sketch**
+builds the map: rooms where you drew them, corridors routed along your lines,
+doors where they meet. **Add to the map** builds the sketch into the map as it
+is, keeping everything on it. Two layouts: **Dungeon** (straight corridors,
+wooden doors) and **Caverns** (the same rooms worn into caves, wandering
+tunnels, narrow passages where they meet). The sketch and its seed stay with
+the map, so the same sketch makes the same map again.
+
+## Thin walls
+
+The **Thin wall** tool puts a wall on a grid line between two squares that are
+both floor: a partition across a hall, or the wall between two rooms drawn side
+by side. Click a line to put one up or take it down, drag for a run. The fog,
+line of sight and spell areas all stop at it, and a door placed against it
+stands in it as its doorway.
+
 ## Trigger zones
 
 The **Trigger zones** tool (on both tabs) paints squares that do something when
@@ -118,6 +147,11 @@ table can edit.
 src/rules.js         the 5e rules: range bands, cover, what an overlay is
 src/battlemap.js     the map: themes, tiles, doors, cover, geometry, templates
 src/mapgen.js        dungeon, catacomb and cavern generator (seeded)
+src/sketchplan.js    the sketch: pens, marks, layouts, and the plan it is read into
+src/sketchread.js    reading strokes (or a picture's reading) into a plan
+src/plandeck.js      building a map from a plan: rooms, routed corridors, doors
+src/caverns.js       caves cut into caverns at their necks (the Caverns layout)
+lib/sketchprompt.js  reading a photographed sketch into a plan (prompt + reader)
 src/triggers.js      trigger zones: the record and the ready-made traps
 src/triggerfire.js   springing a trigger: what changes on the map
 src/terrain.js       procedural ground from a sentence ("a swamp with a river")

@@ -31,6 +31,7 @@
 import { rangeBand, RANGE_EFFECT, FEET_PER_SQUARE, coverDegree, CONE_HALF_ANGLE_DEG } from './rules.js';
 import { spriteRole } from './spritesheet.js';
 import { readTriggers, rearmAll } from './triggers.js';
+import { readSketch } from './sketchplan.js';
 
 /* ------------------------------ themes ------------------------------ */
 
@@ -291,6 +292,15 @@ export const EMPTY_MAP = {
   mmPerSquare: 25,
   pxPerSquare: 40,      // screen pixels per square, adjusted until it matches
   floor: {},            // { 'x,y': true } — the single source of truth for deck
+  /* THIN WALLS, between two squares that are both floor. The walls derived
+     from the floor can only stand where floor meets void, which is how a map
+     built from tiles is drawn; a partition across a hall, or the wall
+     between two rooms drawn side by side in a sketch, stands ON a grid line
+     between two squares that are both floor. Stored once per edge, on the
+     square west or north of it: bit 1 is the square's east side, bit 2 its
+     south side. They stop what a wall stops: the fog's rooms, sight, a
+     spell's area. */
+  walls: {},            // { 'x,y': 1 | 2 | 3 }
   /* PER-CELL GROUND. One deck is rarely one terrain: a dungeon crawl runs
      from the ice outside to the deck plate inside, and an agri-world fight
      crosses ploughed soil, an irrigation ditch and the rockcrete apron.
@@ -336,7 +346,10 @@ export const EMPTY_MAP = {
      without saying what, or opening the map around it. */
   contacts: {},         // { 'x,y': { name, state } }
   // Squares that do something when the party gets there (see triggers.js).
-  triggers: []
+  triggers: [],
+  /* What the DM drew to make this map (sketchplan.js): strokes, the layout
+     and the seed, kept so the map can be made again. null when there is none. */
+  sketch: null
 };
 
 // ~1.5MB of base64, which is a 768px JPEG with room to spare. Past this a
@@ -414,7 +427,12 @@ export const DOOR_KINDS = [
   { id: 'iron', name: 'Iron door', ac: 19,
     note: 'Banded or solid. Breaking one is a job, not an action.' },
   { id: 'trapdoor', name: 'Trapdoor', ac: 15,
-    note: 'A hatch in floor or ceiling: cellars, shafts, thieves’ ways.' }
+    note: 'A hatch in floor or ceiling: cellars, shafts, thieves’ ways.' },
+  /* A cave's neck (caverns.js, and the Caverns layout of a sketch): no leaf to
+     shut, but the fog stops at it as at any doorway, which is what lets a cave
+     be explored a cavern at a time. Shut, it is a rockfall to dig through. */
+  { id: 'passage', name: 'Narrow passage', ac: null,
+    note: 'A cave\u2019s neck. Nothing to shut, but the fog stops at it; shut, it is a rockfall to dig through.' }
 ];
 export const doorKindById = (id) =>
   DOOR_KINDS.find((d) => d.id === id) || DOOR_KINDS[0];
@@ -667,7 +685,7 @@ export function packLayer(layerObj) {
 
 // Layers that run into the thousands on a big deck. Doors, markers and
 // contacts are a handful of records each and stay as they are.
-const PACKED_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'explored', 'light'];
+const PACKED_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'explored', 'light', 'walls'];
 const PACK_FROM = 64;     // below this a plain layer is smaller and easier to read
 
 /* The map as it should be stored. Round-trips exactly through readMap.
@@ -736,6 +754,14 @@ export function readMap(m) {
      built-in list here is the bug that silently moved every deck built on a
      generated floor back to the default. resolveTheme decides, at the point
      of drawing, where the library is actually in hand. */
+  const walls = layer(src.walls, (raw) => {
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const bits = Math.round(Number(v)) & (WALL_EAST | WALL_SOUTH);
+      if (bits && parseKey(k)) out[k] = bits;
+    }
+    return out;
+  });
   const light = layer(src.light, (raw) => {
     const out = {};
     for (const [k, v] of Object.entries(raw)) {
@@ -817,8 +843,9 @@ export function readMap(m) {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
       return floor[cellKey(x, y)] ? { x, y } : null;
     })(),
-    floor, doors, cover, hazards, obscuring, markers, explored, contacts, ground, light,
-    triggers: readTriggers(src.triggers)
+    floor, doors, cover, hazards, obscuring, markers, explored, contacts, ground, light, walls,
+    triggers: readTriggers(src.triggers),
+    sketch: readSketch(src.sketch)
   };
 }
 
@@ -1006,7 +1033,7 @@ export function regionAt(map, pos) {
     for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
       const x = cur.x + dx, y = cur.y + dy;
       const k = cellKey(x, y);
-      if (seen.has(k) || !m.floor[k]) continue;
+      if (seen.has(k) || !m.floor[k] || wallBetween(m, cur.x, cur.y, dx, dy)) continue;
       seen.add(k);
       out.push({ x, y });
       // A doorway is shown but not walked through: the room stops there.
@@ -1027,7 +1054,7 @@ export function regionsAroundDoor(map, pos) {
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const x = pos.x + dx, y = pos.y + dy;
     const k = cellKey(x, y);
-    if (!m.floor[k] || isDoorAt(m, x, y)) continue;
+    if (!m.floor[k] || isDoorAt(m, x, y) || wallBetween(m, pos.x, pos.y, dx, dy)) continue;
     for (const c of regionAt(m, { x, y })) {
       const ck = cellKey(c.x, c.y);
       if (seen.has(ck)) continue;
@@ -1077,7 +1104,7 @@ export function openReach(map, from) {
     for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
       const x = cur.x + dx, y = cur.y + dy;
       const k = cellKey(x, y);
-      if (out.has(k) || !m.floor[k]) continue;
+      if (out.has(k) || !m.floor[k] || wallBetween(m, cur.x, cur.y, dx, dy)) continue;
       out.add(k);
       const d = m.doors[k];
       // A shut door is seen from the side you are on and goes no further.
@@ -1176,6 +1203,7 @@ export function playDoor(map, pos, to = null) {
   if (m.viewpoint) {
     const reach = openReach(m, m.viewpoint);
     const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]]
+      .filter(([dx, dy]) => !wallBetween(m, pos.x, pos.y, dx, dy))
       .map(([dx, dy]) => ({ x: pos.x + dx, y: pos.y + dy }))
       .filter((c) => m.floor[cellKey(c.x, c.y)] && !m.doors[cellKey(c.x, c.y)]);
     const near = sides.filter((c) => reach.has(cellKey(c.x, c.y)));
@@ -1332,6 +1360,12 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
   const sw = src.cols, sh = src.rows;
 
   const floor = {}, cover = {}, hazards = {}, doors = {}, markers = {}, ground = {}, obscuring = {}, light = {};
+  /* A thin wall is an edge, and a mirrored copy turns an east edge into a
+     west one: so each square's own east and south sides are looked up in
+     the source as whichever sides they came from. */
+  const walls = {};
+  const eastOf = (x, y) => x >= 0 && x < sw && Boolean(src.walls[cellKey(x, y)] & WALL_EAST);
+  const southOf = (x, y) => y >= 0 && y < sh && Boolean(src.walls[cellKey(x, y)] & WALL_SOUTH);
   for (let x = 0; x < w; x++) {
     // Which copy this column falls in, and whether that copy is flipped.
     const lx = (mirror && Math.floor(x / sw) % 2) ? sw - 1 - (x % sw) : x % sw;
@@ -1353,6 +1387,13 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
       if (src.obscuring[from]) obscuring[to] = src.obscuring[from];
       // And so does the light it is lit by.
       if (src.light[from]) light[to] = src.light[from];
+      const flipX = mirror && Math.floor(x / sw) % 2, flipY = mirror && Math.floor(y / sh) % 2;
+      // This square's east side is its source's east side, or west when the
+      // copy is mirrored; only inside one copy (an edge on a seam is no wall).
+      let bits = 0;
+      if ((x + 1) % sw !== 0 && (flipX ? eastOf(lx - 1, ly) : eastOf(lx, ly))) bits |= WALL_EAST;
+      if ((y + 1) % sh !== 0 && (flipY ? southOf(lx, ly - 1) : southOf(lx, ly))) bits |= WALL_SOUTH;
+      if (bits) walls[to] = bits;
     }
   }
 
@@ -1374,14 +1415,14 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
   return {
     ...src,
     cols: w, rows: h,
-    floor, cover, hazards, doors, markers, ground, obscuring, light,
+    floor, cover, hazards, doors, markers, ground, obscuring, light, walls,
     explored, contacts, viewpoint, start, triggers
   };
 }
 
 /* The layers a GM paints (deck, terrain, cover, hazards, foliage, doors,
    markers, contacts) — the "created map", as opposed to the grid it sits in. */
-const PAINT_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'doors', 'markers', 'contacts', 'light'];
+const PAINT_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'doors', 'markers', 'contacts', 'light', 'walls'];
 
 /* The smallest box holding everything painted, or null for an empty deck. */
 export function paintBounds(map) {
@@ -1478,6 +1519,34 @@ function turnContent(m, t) {
     hazards: move(m.hazards),
     obscuring: move(m.obscuring), ground: move(m.ground), explored: move(m.explored),
     light: move(m.light),
+    /* A thin wall is an edge: turned, the east side of a square becomes its
+       south side (a quarter clockwise), and so on, and is kept again by the
+       square west or north of the turned edge. */
+    walls: (() => {
+      const out = {};
+      const put = (x, y, bit) => {
+        if (x < 0 || y < 0 || x >= m.cols || y >= m.rows) return;
+        const k = cellKey(x, y);
+        out[k] = (out[k] || 0) | bit;
+      };
+      for (const [k, v] of Object.entries(m.walls || {})) {
+        const p = parseKey(k);
+        if (!p) continue;
+        // Each edge as the pair of squares it stands between, both turned.
+        const pairs = [];
+        if (v & WALL_EAST) pairs.push([p, { x: p.x + 1, y: p.y }]);
+        if (v & WALL_SOUTH) pairs.push([p, { x: p.x, y: p.y + 1 }]);
+        for (const [a, b] of pairs) {
+          const qa = at(a.x, a.y), qb = at(b.x, b.y);
+          if (qa.y === qb.y) put(Math.min(qa.x, qb.x), qa.y, WALL_EAST);
+          else put(qa.x, Math.min(qa.y, qb.y), WALL_SOUTH);
+        }
+      }
+      return out;
+    })(),
+    // The sketch is the plan the map was made from, not what is on it: a
+    // turned map no longer matches it, so it is let go.
+    sketch: null,
     doors: move(m.doors, (d) => ({ ...d })),
     markers: move(m.markers, (v) => ({ ...v })),
     contacts: move(m.contacts, (c) => ({ ...c })),
@@ -1517,23 +1586,134 @@ export const WALL_N = 1, WALL_E = 2, WALL_S = 4, WALL_W = 8;
 /* Which sides of a floor cell face the void. Walls are never stored — a
    stored wall drifts out of step with the floor the moment a cell is erased,
    and then the map shows a wall edging nothing. A void cell has no walls
-   of its own; the wall belongs to the floor beside it. */
-export function wallMask(floor, x, y) {
+   of its own; the wall belongs to the floor beside it.
+
+   Given the map (its thin walls and its doors), a side on a thin wall counts
+   as a wall: a partition across a hall is drawn as the walls of the two rooms
+   it makes, each with its own side of it, and with a gap where a door
+   stands in it. */
+export function wallMask(floor, x, y, map = null) {
   if (!isFloor(floor, x, y)) return 0;
-  return (isFloor(floor, x, y - 1) ? 0 : WALL_N)
-    | (isFloor(floor, x + 1, y) ? 0 : WALL_E)
-    | (isFloor(floor, x, y + 1) ? 0 : WALL_S)
-    | (isFloor(floor, x - 1, y) ? 0 : WALL_W);
+  const thin = map && map.walls ? map : null;
+  const side = (dx, dy) => !isFloor(floor, x + dx, y + dy) || Boolean(thin && wallBetween(thin, x, y, dx, dy));
+  return (side(0, -1) ? WALL_N : 0) | (side(1, 0) ? WALL_E : 0) | (side(0, 1) ? WALL_S : 0) | (side(-1, 0) ? WALL_W : 0);
 }
 
 /* A corner pillar sits where two walls meet, and also where the diagonal
    alone is void — the inner corner of an L-shaped room, which a four-sided
-   mask cannot see. dx/dy pick the corner (-1/-1 is north-west). */
-export function cornerPillar(floor, x, y, dx, dy) {
+   mask cannot see. dx/dy pick the corner (-1/-1 is north-west). With the
+   thin walls, a pillar also stands wherever one of them reaches the corner,
+   so a partition meets the outer wall, and ends, the way a wall does. */
+export function cornerPillar(floor, x, y, dx, dy, map = null) {
   if (!isFloor(floor, x, y)) return false;
-  return !isFloor(floor, x + dx, y)
-    || !isFloor(floor, x, y + dy)
-    || !isFloor(floor, x + dx, y + dy);
+  if (!isFloor(floor, x + dx, y) || !isFloor(floor, x, y + dy) || !isFloor(floor, x + dx, y + dy)) return true;
+  if (!map || !map.walls) return false;
+  return wallBetween(map, x, y, dx, 0) || wallBetween(map, x, y, 0, dy)
+    || wallBetween(map, x + dx, y, 0, dy) || wallBetween(map, x, y + dy, dx, 0);
+}
+
+/* ------------------------------ thin walls ------------------------------
+   A wall ON a grid line, between two squares that are both floor (see
+   EMPTY_MAP.walls). Each edge is kept once, by the square west or north of
+   it, so there is one record to agree with rather than two. */
+export const WALL_EAST = 1, WALL_SOUTH = 2;
+
+// Is there a thin wall between a square and the next one along (one step,
+// dx or dy, never both)?
+export function wallBetween(m, x, y, dx, dy) {
+  const w = m && m.walls;
+  if (!w) return false;
+  let bit = 0;
+  if (dx === 1) bit = w[x + ',' + y] & WALL_EAST;
+  else if (dx === -1) bit = w[(x - 1) + ',' + y] & WALL_EAST;
+  else if (dy === 1) bit = w[x + ',' + y] & WALL_SOUTH;
+  else if (dy === -1) bit = w[x + ',' + (y - 1)] & WALL_SOUTH;
+  if (!bit) return false;
+  // A door against a partition stands in it: the wall there is its doorway.
+  return !(inDoorway(m, x, y) || inDoorway(m, x + dx, y + dy));
+}
+
+/* A DOOR IN A PARTITION. A door put on a square with a thin wall on exactly
+   one side of it stands in that wall, which is then its doorway: the DM
+   draws the partition straight through and drops the door against it. Two
+   walls or more round the square (a corridor walled down both sides, a
+   corner) and the door is a door in that corridor, opening nothing. Derived,
+   never stored, so taking the door away closes the wall again. */
+function inDoorway(m, x, y) {
+  if (!m.doors || !m.doors[x + ',' + y]) return false;
+  const w = m.walls;
+  const sides = (w[x + ',' + y] & WALL_EAST ? 1 : 0) + (w[x + ',' + y] & WALL_SOUTH ? 1 : 0)
+    + (w[(x - 1) + ',' + y] & WALL_EAST ? 1 : 0) + (w[x + ',' + (y - 1)] & WALL_SOUTH ? 1 : 0);
+  return sides === 1;
+}
+
+/* The side of its square a door stands on when it stands in a partition
+   ('n', 'e', 's' or 'w'), for drawing it there; null for a door that fills
+   its square, the usual kind. */
+export function doorEdge(map, x, y) {
+  const m = map;
+  if (!m.doors || !m.doors[cellKey(x, y)] || !m.walls || !inDoorway(m, x, y)) return null;
+  const w = m.walls;
+  return w[cellKey(x, y)] & WALL_EAST ? 'e' : w[cellKey(x, y)] & WALL_SOUTH ? 's'
+    : w[cellKey(x - 1, y)] & WALL_EAST ? 'w' : 'n';
+}
+
+/* A step from one square to the next on a line, diagonals included. A
+   diagonal step gets past only if one of the two ways round the corner is
+   open: a wall on each of two sides of a corner seals it, as it would a
+   doorway. */
+export function stepBlocked(m, from, to) {
+  const dx = Math.sign(to.x - from.x), dy = Math.sign(to.y - from.y);
+  if (!dx && !dy) return false;
+  if (!dy) return wallBetween(m, from.x, from.y, dx, 0);
+  if (!dx) return wallBetween(m, from.x, from.y, 0, dy);
+  const viaX = wallBetween(m, from.x, from.y, dx, 0) || wallBetween(m, from.x + dx, from.y, 0, dy);
+  const viaY = wallBetween(m, from.x, from.y, 0, dy) || wallBetween(m, from.x, from.y + dy, dx, 0);
+  return viaX && viaY;
+}
+
+/* The edge nearest a point given in squares, fractions and all: the one a
+   click lands on. Returned the way it is stored, as a square and its east or
+   south side, or null for the outer edge of the grid's top or left. */
+export function edgeNear(fx, fy) {
+  const x = Math.floor(fx), y = Math.floor(fy);
+  const ox = fx - x, oy = fy - y;
+  const side = [[ox, 'W'], [1 - ox, 'E'], [oy, 'N'], [1 - oy, 'S']].sort((a, b) => a[0] - b[0])[0][1];
+  const e = side === 'E' ? { x, y, bit: WALL_EAST }
+    : side === 'W' ? { x: x - 1, y, bit: WALL_EAST }
+      : side === 'S' ? { x, y, bit: WALL_SOUTH }
+        : { x, y: y - 1, bit: WALL_SOUTH };
+  return e.x < 0 || e.y < 0 ? null : e;
+}
+
+export const hasWall = (walls, e) => Boolean(e && walls && (walls[cellKey(e.x, e.y)] & e.bit));
+
+// The walls with one edge put up or taken down.
+export function setWall(walls, e, on = true) {
+  const next = { ...(walls || {}) };
+  if (!e) return next;
+  const k = cellKey(e.x, e.y);
+  const bits = on ? (next[k] || 0) | e.bit : (next[k] || 0) & ~e.bit;
+  if (bits) next[k] = bits; else delete next[k];
+  return next;
+}
+
+// Every thin wall round these squares, gone: erasing a square takes the walls
+// on all four of its sides with it, or the map keeps a wall edging nothing.
+export function clearWallsAround(walls, cells) {
+  const next = { ...(walls || {}) };
+  const drop = (x, y, bit) => {
+    const k = cellKey(x, y);
+    if (!next[k]) return;
+    const b = next[k] & ~bit;
+    if (b) next[k] = b; else delete next[k];
+  };
+  for (const c of cells || []) {
+    drop(c.x, c.y, WALL_EAST | WALL_SOUTH);
+    drop(c.x - 1, c.y, WALL_EAST);
+    drop(c.x, c.y - 1, WALL_SOUTH);
+  }
+  return next;
 }
 
 /* The painted extent of the deck, for centring and for export. Null when
@@ -1607,12 +1787,20 @@ function walkLine(m, from, to, { sight = true } = {}) {
   const feetPerStep = (distanceSquares(from, to) / steps) * (m.feetPerSquare || FEET_PER_SQUARE);
   let through = 0;
   let limit = Infinity;
+  // A thin wall stands between two squares, not on one, so it is found by
+  // looking at each step from one square to the next.
+  const thin = !isEmpty(m.walls);
+  let prev = { x: from.x, y: from.y };
   for (let i = 1; i <= steps; i++) {
     const t = i / steps;
     const x = Math.round(from.x + (to.x - from.x) * t);
     const y = Math.round(from.y + (to.y - from.y) * t);
     const isTarget = x === to.x && y === to.y;
     const k = cellKey(x, y);
+    if (thin && (x !== prev.x || y !== prev.y)) {
+      if (stepBlocked(m, prev, { x, y })) return { x, y, reason: 'wall' };
+      prev = { x, y };
+    }
     if (hasObscuring && !(x === from.x && y === from.y)) {
       // The target's own square counts: something crouched in the reeds is
       // hidden by them. The firer's own square does not.

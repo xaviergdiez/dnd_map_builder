@@ -40,7 +40,9 @@ ok(new Set(Object.values(SHEET_FOR_THEME)).size === Object.keys(SHEET_FOR_THEME)
 /* ---- what the app asks for, it can get ----
    The point of this block is that the two vocabularies cannot drift apart
    silently. Add a cover type and this says which picture it has not got. */
-for (const k of DOOR_KINDS) {
+// A cave's narrow passage has no door to picture, and is drawn by the map.
+ok(spriteRole('door', 'passage', 'open') === null, 'a narrow passage has no picture');
+for (const k of DOOR_KINDS.filter((d) => d.id !== 'passage')) {
   for (const st of DOOR_STATES) {
     const role = spriteRole('door', k.id, st);
     ok(SPRITE_ROLES.includes(role), `door ${k.id}/${st} -> a real role (got ${role})`);

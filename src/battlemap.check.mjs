@@ -426,7 +426,8 @@ const spell = (n) => overlayOf(SPELLS.find((w) => w.name === n));
   assert.ok(DOOR_KINDS.length >= 2);
   for (const d of DOOR_KINDS) {
     assert.ok(d.name && d.note, d.id + ': incomplete');
-    assert.ok(Number.isInteger(d.ac) && d.ac > 0, d.id + ': needs an AC');
+    // A cave's narrow passage has no leaf, so no AC; every door has one.
+    assert.ok(d.id === 'passage' ? d.ac === null : Number.isInteger(d.ac) && d.ac > 0, d.id + ': needs an AC');
   }
   // DMG object AC: wood is 15, iron is 19. If they were the same there would
   // be no reason for both to exist.

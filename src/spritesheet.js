@@ -136,6 +136,8 @@ export const SHEET_FOR_THEME = {
 export function spriteRole(kind, id, state = null, at = null) {
   if (kind === 'door') {
     if (id === 'trapdoor') return 'trapdoor';
+    // A cave's neck has no door to picture: the map draws it itself.
+    if (id === 'passage') return null;
     return state === 'open' ? 'door_open' : 'door_closed';
   }
   if (kind === 'cover') {
