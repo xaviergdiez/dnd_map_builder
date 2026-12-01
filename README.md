@@ -83,6 +83,18 @@ wooden doors) and **Caverns** (the same rooms worn into caves, wandering
 tunnels, narrow passages where they meet). The sketch and its seed stay with
 the map, so the same sketch makes the same map again.
 
+**Grow from an example**, folded under the sketch panel, grows a whole map from
+a few rooms: paint them (up to 24 squares a side) and take what is painted, or
+pick a stock example (goblin warren, ruined halls). It copies the texture of the
+example, room sizes, wall thickness and how doors sit, using wave function
+collapse, then joins islands with corridors and merges rooms too small to be
+worth a fog click. Good for warrens and ruins; for a map with a shape in mind,
+sketch it.
+
+The **Generate** panel has a new style, **Natural caves**: real caves grown by
+cellular automaton and cut into caverns at their narrow necks, each neck a
+narrow passage the fog stops at.
+
 ## Thin walls
 
 The **Thin wall** tool puts a wall on a grid line between two squares that are
@@ -150,7 +162,8 @@ src/mapgen.js        dungeon, catacomb and cavern generator (seeded)
 src/sketchplan.js    the sketch: pens, marks, layouts, and the plan it is read into
 src/sketchread.js    reading strokes (or a picture's reading) into a plan
 src/plandeck.js      building a map from a plan: rooms, routed corridors, doors
-src/caverns.js       caves cut into caverns at their necks (the Caverns layout)
+src/caverns.js       caves cut into caverns at their necks (Caverns layout, Natural caves)
+src/wfc.js           growing a map from a painted example (wave function collapse)
 lib/sketchprompt.js  reading a photographed sketch into a plan (prompt + reader)
 src/triggers.js      trigger zones: the record and the ready-made traps
 src/triggerfire.js   springing a trigger: what changes on the map
