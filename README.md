@@ -22,7 +22,8 @@ no account and no server for them. **Project in a window** opens the map in a
 second window for a projector; **H** hides the toolbars and **F** / **P** take
 that window full screen.
 
-Image generation for grounds is the one thing that needs a server:
+Image generation for grounds, and reading a photographed sketch, are the only
+things that need a server:
 
 ```sh
 npm i -g vercel
@@ -82,6 +83,15 @@ is, keeping everything on it. Two layouts: **Dungeon** (straight corridors,
 wooden doors) and **Caverns** (the same rooms worn into caves, wandering
 tunnels, narrow passages where they meet). The sketch and its seed stay with
 the map, so the same sketch makes the same map again.
+
+**From a picture**, folded under the sketch panel, lays a photograph of a paper
+plan (or a map from a book or a game) under the sketch to trace with the pens.
+**Read it** sends the picture to Gemini, which reads its rooms, the ways between
+them, starts, objectives, locks, hazards, treasure and traps into strokes for you
+to check and correct before generating. Moving the picture moves the sketch
+with it. The picture itself is never kept with the map. Reading uses the same
+server function and `GEMINI_API_KEY` as ground generation, so the same warning
+about protecting the deployment applies.
 
 **Grow from an example**, folded under the sketch panel, grows a whole map from
 a few rooms: paint them (up to 24 squares a side) and take what is painted, or
@@ -165,6 +175,7 @@ src/plandeck.js      building a map from a plan: rooms, routed corridors, doors
 src/caverns.js       caves cut into caverns at their necks (Caverns layout, Natural caves)
 src/wfc.js           growing a map from a painted example (wave function collapse)
 lib/sketchprompt.js  reading a photographed sketch into a plan (prompt + reader)
+src/sketchpicture.js the picture under the sketch, shrunk and sent to be read
 src/triggers.js      trigger zones: the record and the ready-made traps
 src/triggerfire.js   springing a trigger: what changes on the map
 src/terrain.js       procedural ground from a sentence ("a swamp with a river")
@@ -172,7 +183,7 @@ src/BattleMap.jsx    the canvas and the controls
 src/data/*.json      weapons and spells, written by scripts/build-rules.mjs
 scripts/             rules build, texture generator, texture installer
 lib/mapprompt.js     the fixed clauses wrapped around a ground description
-api/                 the one serverless function (image generation)
+api/                 the one serverless function (image generation, sketch reading)
 ```
 
 Each module has a `*.check.mjs` beside it. `npm run check` runs them all.
