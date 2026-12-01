@@ -14,8 +14,12 @@ import {
   nextContactState, senseSweep, SENSE_RANGE_FT,
   OBSCURING, obscuringById, LIGHTING_PRESETS, lightingById, blockedText, lineBlocked, LOS_MAX_SQUARES, keepClean,
   areaFor, calibrationBar, deploymentRows,
-  setStartRoom, startPlay, playDoor, regionAt
+  setStartRoom, startPlay, playDoor, regionAt,
+  edgeNear, hasWall, setWall, clearWallsAround, WALL_EAST, doorEdge
 } from './battlemap.js';
+import { PENS, MARKS, LAYOUTS, PASSAGE_KINDS, readStroke, simplify, distanceToStroke, newStrokeId } from './sketchplan.js';
+import { planFromStrokes, describePlan } from './sketchread.js';
+import { deckFromPlan } from './plandeck.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, TRIGGER_PRESETS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger,
@@ -60,11 +64,13 @@ const LIGHT_SHADE = {
 };
 
 const MODES = [
+  { id: 'sketch', label: 'Sketch', icon: 'sketch' },
   { id: 'stamp', label: 'Stamp tile', icon: 'stamp' },
   { id: 'paint', label: 'Paint floor', icon: 'paint' },
   { id: 'ground', label: 'Paint ground', icon: 'ground' },
   { id: 'erase', label: 'Erase', icon: 'erase' },
   { id: 'door', label: 'Door', icon: 'door' },
+  { id: 'wall', label: 'Thin wall', icon: 'wall' },
   { id: 'cover', label: 'Cover', icon: 'cover' },
   { id: 'hazard', label: 'Hazard', icon: 'hazard' },
   { id: 'obscure', label: 'Foliage / fog', icon: 'foliage' },
@@ -83,7 +89,7 @@ const MODES = [
    and revealing a room has none while the map is being drawn. Build holds the
    tools that make the map; Play holds the ones that run it, with the fog and
    the doors in one place, clickable. Measure is wanted in both. */
-const BUILD_TOOLS = ['stamp', 'paint', 'ground', 'erase', 'door', 'cover', 'hazard', 'obscure', 'start', 'marker', 'trigger', 'measure'];
+const BUILD_TOOLS = ['sketch', 'stamp', 'paint', 'ground', 'erase', 'door', 'wall', 'cover', 'hazard', 'obscure', 'start', 'marker', 'trigger', 'measure'];
 const PLAY_TOOLS = ['fog', 'contact', 'noise', 'trigger', 'overlay', 'measure'];
 const toolsOf = (tab) => MODES.filter((x) => (tab === 'play' ? PLAY_TOOLS : BUILD_TOOLS).includes(x.id));
 
@@ -115,6 +121,8 @@ const ICONS = {
   flag: <><path d="M6 21V4" /><path d="M6 4h11l-2.5 4L17 12H6" /></>,
   overlay: <><circle cx="12" cy="12" r="6" /><path d="M12 2v5M12 17v5M2 12h5M17 12h5" /></>,
   trigger: <><path d="M4 4h16v16H4z" strokeDasharray="3 2.5" /><path d="M12 8v5M12 16v.5" /></>,
+  wall: <><rect x="3" y="6" width="18" height="12" /><path d="M3 12h18M9 6v6M15 12v6" /></>,
+  sketch: <><path d="M4 20l4-1 11-11-3-3L5 16z" /><path d="M14 6l3 3" /></>,
   measure: <><path d="M3 17L17 3l4 4L7 21z" /><path d="M7 13l2 2M10 10l2 2M13 7l2 2" /></>,
   undo: <><path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 010 12h-3" /></>,
   redo: <><path d="M15 14l5-5-5-5" /><path d="M20 9H10a6 6 0 000 12h3" /></>,
@@ -563,6 +571,26 @@ export default function BattleMap({
   // The trigger zone being painted, and whether this stroke adds or lifts.
   const [trigId, setTrigId] = useState(null);
   const trigStrokeRef = useRef(null);
+  // A stroke of the thin-wall tool puts walls up or takes them down for its
+  // whole length, decided by the first edge it touches.
+  const wallStrokeRef = useRef(null);
+  const [hoverEdge, setHoverEdge] = useState(null);
+  /* THE SKETCH (sketchplan.js): the pen in hand, the stroke being drawn (in
+     a ref, so drawing it does not write the map at every point), and what
+     was said about the last thing done with it. */
+  const [sketchPen, setSketchPen] = useState('room');
+  const [sketchMark, setSketchMark] = useState('start');
+  const [sketchHazard, setSketchHazard] = useState('fire');
+  const [sketchFixture, setSketchFixture] = useState('treasure');
+  const [sketchPassage, setSketchPassage] = useState('door');
+  const [sketchMsg, setSketchMsg] = useState('');
+  const strokeRef = useRef(null);
+  const [strokeTick, setStrokeTick] = useState(0);
+  const sketch = m.sketch || { strokes: [], plan: null, layout: 'dungeon', fill: false, seed: '', notes: [], example: null, ground: '' };
+  // What the strokes say, read again whenever they change (sketchread.js).
+  const sketchPlan = useMemo(() => sketch.plan || planFromStrokes(sketch.strokes, { cols: m.cols, rows: m.rows, floor: m.floor }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [m.sketch, m.cols, m.rows, m.floor]);
   const [brush, setBrush] = useState(1);
   // How big a cloud the right-click menu lays: smoke is an area, and one square
   // of it is no smoke at all. Apart from the brush so changing one is not
@@ -850,7 +878,7 @@ export default function BattleMap({
 
   useEffect(() => {
     const w = win || window;
-    const end = () => { gestureRef.current = false; };
+    const end = () => { gestureRef.current = false; wallStrokeRef.current = null; trigStrokeRef.current = null; };
     w.addEventListener('mouseup', end);
     return () => w.removeEventListener('mouseup', end);
   }, [win]);
@@ -1103,6 +1131,88 @@ export default function BattleMap({
     return img ? { img, turn: (spriteTurn(role, at) + turn) % 4 } : null;
   };
 
+  /* Where a pointer is, in squares with the fractions kept: what a sketch
+     stroke is drawn in and what finds the grid line a thin wall goes on. */
+  const fracFromEvent = (e) => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const rect = stage.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left - stage.clientLeft + stage.scrollLeft) / zoom / px,
+      y: (e.clientY - rect.top - stage.clientTop + stage.scrollTop) / zoom / px
+    };
+  };
+  const edgeFromEvent = (e) => {
+    const f = fracFromEvent(e);
+    if (!f) return null;
+    const edge = edgeNear(f.x, f.y);
+    if (!edge) return null;
+    // Both its sides on the grid: the map's outer edge is a wall already.
+    const inside = edge.bit === WALL_EAST
+      ? edge.x + 1 < m.cols && edge.y < m.rows
+      : edge.y + 1 < m.rows && edge.x < m.cols;
+    return inside ? edge : null;
+  };
+  const strokeWall = (e, starting) => {
+    const edge = edgeFromEvent(e);
+    if (!edge) return;
+    if (starting) wallStrokeRef.current = !hasWall(m.walls, edge);
+    const on = wallStrokeRef.current;
+    if (on === null || hasWall(m.walls, edge) === on) return;
+    patch({ walls: setWall(m.walls, edge, on) });
+  };
+
+  /* Drawing a stroke: started on the press, a point added each time the
+     pointer has moved an eighth of a square, finished on the release (here or
+     anywhere in the window), made lighter and kept on the map's sketch. The
+     eraser takes off the stroke nearest the click. */
+  const setSketch = (next) => patch({ sketch: next && (next.strokes.length || next.plan || next.example) ? next : null });
+  const startStroke = (f) => {
+    if (!f) return;
+    if (sketchPen === 'erase') {
+      let best = null, d = 0.7;
+      for (const st of sketch.strokes) { const g = distanceToStroke(st, f.x, f.y); if (g < d) { d = g; best = st; } }
+      if (best) setSketch({ ...sketch, strokes: sketch.strokes.filter((st) => st.id !== best.id) });
+      return;
+    }
+    strokeRef.current = { pen: sketchPen, pts: [[f.x, f.y]] };
+    setStrokeTick((t) => t + 1);
+  };
+  const moveStroke = (f) => {
+    const cur = strokeRef.current;
+    if (!cur || !f) return;
+    const [lx, ly] = cur.pts[cur.pts.length - 1];
+    if (Math.hypot(f.x - lx, f.y - ly) < 0.12) return;
+    cur.pts.push([f.x, f.y]);
+    setStrokeTick((t) => t + 1);
+  };
+  const finishStroke = () => {
+    const cur = strokeRef.current;
+    if (!cur) return;
+    strokeRef.current = null;
+    setStrokeTick((t) => t + 1);
+    const pts = simplify(cur.pts, 0.12);
+    if (cur.pen === 'room' && pts.length < 3) { setSketchMsg('A room is a loop: draw round it.'); return; }
+    if (cur.pen === 'passage' && pts.length < 2) { setSketchMsg('A passage is a line from one room to another.'); return; }
+    if (cur.pen === 'wall' && pts.length < 2) { setSketchMsg('A wall is a line across a room.'); return; }
+    const st = readStroke({
+      id: newStrokeId(), pen: cur.pen, pts,
+      mark: cur.pen === 'mark' ? sketchMark : null,
+      detail: cur.pen === 'mark' ? (sketchMark === 'hazard' ? sketchHazard : sketchMark === 'fixture' ? sketchFixture : null)
+        : cur.pen === 'passage' && sketchPassage === 'open' ? 'open' : null
+    });
+    if (st) { setSketchMsg(''); setSketch({ ...sketch, strokes: [...sketch.strokes, st] }); }
+  };
+  const finishStrokeRef = useRef(finishStroke);
+  finishStrokeRef.current = finishStroke;
+  useEffect(() => {
+    if (mode !== 'sketch') return undefined;
+    const w = win || window;
+    const up = () => finishStrokeRef.current();
+    w.addEventListener('mouseup', up);
+    return () => w.removeEventListener('mouseup', up);
+  }, [mode, win]);
+
   const measurement = useMemo(() => {
     if (!measureFrom || !measureTo) return null;
     return reachBetween({
@@ -1209,7 +1319,8 @@ export default function BattleMap({
         delete doors[ck]; delete markers[ck]; delete cover[ck]; delete hazards[ck];
         delete ground[ck]; delete obscuring[ck]; delete light[ck];
       }
-      patch({ floor: paintCells(m.floor, cells, false), doors, markers, cover, hazards, ground, obscuring, light });
+      patch({ floor: paintCells(m.floor, cells, false), doors, markers, cover, hazards, ground, obscuring, light,
+        walls: clearWallsAround(m.walls, cells) });
       return;
     }
     // Foliage and smoke are laid down by dragging, like the deck itself, and
@@ -1818,7 +1929,7 @@ export default function BattleMap({
       const line = (ax, ay, bx, by) => { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); };
       each(m.floor, (cx, cy) => {
         const x0 = cx * px, y0 = cy * px;
-        const mask = wallMask(m.floor, cx, cy);
+        const mask = wallMask(m.floor, cx, cy, m);
         if (mask) {
           ctx.fillStyle = 'rgba(8,10,14,0.92)';
           if (mask & WALL_N) ctx.fillRect(x0, y0, px, thick);
@@ -1835,10 +1946,10 @@ export default function BattleMap({
         // corner and buried the deck under confetti.
         ctx.fillStyle = 'rgba(4,6,9,0.95)';
         const c = thick + 1;
-        if (cornerPillar(m.floor, cx, cy, -1, -1)) ctx.fillRect(x0, y0, c, c);
-        if (cornerPillar(m.floor, cx, cy, 1, -1)) ctx.fillRect(x0 + px - c, y0, c, c);
-        if (cornerPillar(m.floor, cx, cy, -1, 1)) ctx.fillRect(x0, y0 + px - c, c, c);
-        if (cornerPillar(m.floor, cx, cy, 1, 1)) ctx.fillRect(x0 + px - c, y0 + px - c, c, c);
+        if (cornerPillar(m.floor, cx, cy, -1, -1, m)) ctx.fillRect(x0, y0, c, c);
+        if (cornerPillar(m.floor, cx, cy, 1, -1, m)) ctx.fillRect(x0 + px - c, y0, c, c);
+        if (cornerPillar(m.floor, cx, cy, -1, 1, m)) ctx.fillRect(x0, y0 + px - c, c, c);
+        if (cornerPillar(m.floor, cx, cy, 1, 1, m)) ctx.fillRect(x0 + px - c, y0 + px - c, c, c);
       });
 
       // 3b. Hazards, as a tinted square with a warning stripe. Under the
@@ -1970,6 +2081,47 @@ export default function BattleMap({
         const { kind, state } = door;
         const x0 = cx * px, y0 = cy * px;
         const stateColour = state === 'open' ? '#2ecc71' : state === 'jammed' ? '#f39c12' : '#e74c3c';
+        /* A cave's narrow passage has no leaf: open, it is a faint dotted
+           ring, the fog's boundary and nothing more; shut, it is a rockfall. */
+        if (kind === 'passage') {
+          ctx.save();
+          if (state === 'open') {
+            ctx.strokeStyle = 'rgba(200,190,170,0.55)';
+            ctx.lineWidth = Math.max(1, px * 0.04);
+            ctx.setLineDash([px * 0.08, px * 0.08]);
+            ctx.strokeRect(x0 + px * 0.18, y0 + px * 0.18, px * 0.64, px * 0.64);
+          } else {
+            ctx.fillStyle = 'rgba(110,100,90,0.85)';
+            for (const [fx, fy, r] of [[0.3, 0.35, 0.2], [0.65, 0.3, 0.17], [0.5, 0.68, 0.24], [0.22, 0.72, 0.12]]) {
+              ctx.beginPath(); ctx.arc(x0 + px * fx, y0 + px * fy, px * r, 0, Math.PI * 2); ctx.fill();
+            }
+            ctx.strokeStyle = stateColour; ctx.lineWidth = Math.max(1.5, px * 0.05);
+            ctx.strokeRect(x0 + 1, y0 + 1, px - 2, px - 2);
+          }
+          ctx.restore();
+          return;
+        }
+        /* A door in a partition stands on the side of its square, in the wall:
+           its leaf is drawn along that edge, the colour of its state. */
+        const edge = doorEdge(m, cx, cy);
+        if (edge) {
+          const t = Math.max(4, px * 0.2);
+          const open = state === 'open';
+          ctx.fillStyle = stateColour;
+          const along = edge === 'n' || edge === 's';
+          const ex = edge === 'e' ? x0 + px - t / 2 : edge === 'w' ? x0 - t / 2 : x0;
+          const ey = edge === 's' ? y0 + px - t / 2 : edge === 'n' ? y0 - t / 2 : y0;
+          if (open) {
+            // The jambs only, either end of the doorway.
+            if (along) { ctx.fillRect(ex, ey, px * 0.18, t); ctx.fillRect(ex + px * 0.82, ey, px * 0.18, t); }
+            else { ctx.fillRect(ex, ey, t, px * 0.18); ctx.fillRect(ex, ey + px * 0.82, t, px * 0.18); }
+          } else {
+            if (along) ctx.fillRect(ex, ey, px, t); else ctx.fillRect(ex, ey, t, px);
+            ctx.strokeStyle = '#0b0e14'; ctx.lineWidth = 1.5;
+            if (along) ctx.strokeRect(ex, ey, px, t); else ctx.strokeRect(ex, ey, t, px);
+          }
+          return;
+        }
         /* A door drawn as a picture still has to say whether it is SHUT, and
            the pictures cannot: open has its own art, but jammed and closed are
            the same leaf and the difference decides whether the party can walk
@@ -2090,6 +2242,93 @@ export default function BattleMap({
         }
         ctx.restore();
       }
+    }
+
+    // 6b4. The sketch, while the Sketch tool is in hand, on the DM's screen
+    //      only: how it was read (each room outlined and named, each passage
+    //      dotted along the squares it was drawn through, a lock as a red
+    //      bar), then the strokes themselves over it, then the one being drawn.
+    if (mode === 'sketch' && !projecting) {
+      ctx.save();
+      const fs = Math.max(10, Math.floor(px * 0.36));
+      ctx.font = `600 ${fs}px ui-monospace, Menlo, monospace`;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      for (const r of sketchPlan.rooms) {
+        const tint = r.tags.includes('start') ? '90,200,120' : r.tags.includes('objective') ? '241,196,15' : '232,194,90';
+        ctx.fillStyle = `rgba(${tint},0.12)`;
+        ctx.strokeStyle = `rgba(${tint},0.85)`;
+        ctx.lineWidth = Math.max(1.5, px * 0.05);
+        ctx.setLineDash([px * 0.18, px * 0.12]);
+        if (r.shape === 'box') {
+          const [bx, by, bw, bh] = r.box;
+          ctx.fillRect(bx * px, by * px, bw * px, bh * px);
+          ctx.strokeRect(bx * px, by * px, bw * px, bh * px);
+        } else {
+          const inSet = new Set(r.cells);
+          ctx.beginPath();
+          for (const k of r.cells) {
+            const [cx, cy] = k.split(',').map(Number);
+            ctx.fillRect(cx * px, cy * px, px, px);
+            if (!inSet.has(cx + ',' + (cy - 1))) { ctx.moveTo(cx * px, cy * px); ctx.lineTo(cx * px + px, cy * px); }
+            if (!inSet.has(cx + ',' + (cy + 1))) { ctx.moveTo(cx * px, cy * px + px); ctx.lineTo(cx * px + px, cy * px + px); }
+            if (!inSet.has((cx - 1) + ',' + cy)) { ctx.moveTo(cx * px, cy * px); ctx.lineTo(cx * px, cy * px + px); }
+            if (!inSet.has((cx + 1) + ',' + cy)) { ctx.moveTo(cx * px + px, cy * px); ctx.lineTo(cx * px + px, cy * px + px); }
+          }
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        const tag = (r.name || r.id) + (r.tags.includes('start') ? ' start' : '') + (r.tags.includes('objective') ? ' objective' : '')
+          + (r.hazards.length ? ` ${r.hazards.join(',')}` : '');
+        ctx.fillStyle = 'rgba(4,6,10,0.75)';
+        ctx.fillRect(r.box[0] * px + 3, r.box[1] * px + 3, ctx.measureText(tag).width + 8, fs + 6);
+        ctx.fillStyle = `rgb(${tint})`;
+        ctx.fillText(tag, r.box[0] * px + 7, r.box[1] * px + 6);
+      }
+      for (const l of sketchPlan.links) {
+        ctx.fillStyle = l.kind === 'locked' ? 'rgba(255,106,90,0.8)' : l.kind === 'open' ? 'rgba(120,230,150,0.75)' : 'rgba(90,200,230,0.7)';
+        for (const [x, y] of l.path) {
+          ctx.beginPath(); ctx.arc(x * px + px / 2, y * px + px / 2, Math.max(2, px * 0.09), 0, Math.PI * 2); ctx.fill();
+        }
+        if (l.kind === 'locked' && l.path.length) {
+          const [mx, my] = l.path[Math.floor(l.path.length / 2)];
+          ctx.fillStyle = '#ff6a5a';
+          ctx.fillRect(mx * px + px * 0.15, my * px + px * 0.38, px * 0.7, px * 0.24);
+        }
+      }
+      const drawStroke = (st, colour, width) => {
+        ctx.strokeStyle = colour; ctx.fillStyle = colour; ctx.lineWidth = width;
+        ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+        if (st.pen === 'mark' && st.pts.length <= 2) {
+          const [x, y] = st.pts[0];
+          ctx.beginPath(); ctx.arc(x * px, y * px, px * 0.32, 0, Math.PI * 2); ctx.stroke();
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.fillText((({ start: 'S', objective: 'O', lock: 'L', hazard: 'H', fixture: 'F', door: 'D' })[st.mark] || '?') + (st.unsure ? '?' : ''), x * px, y * px);
+          ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+          return;
+        }
+        ctx.beginPath();
+        st.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x * px, y * px) : ctx.moveTo(x * px, y * px)));
+        if (st.pen === 'room' && st.pts.length > 2 && st !== strokeRef.current) ctx.closePath();
+        ctx.stroke();
+      };
+      // Where a wall drawn across a room will stand: on the grid lines.
+      if (sketchPlan.walls && sketchPlan.walls.length) {
+        ctx.strokeStyle = 'rgba(205,212,224,0.9)';
+        ctx.lineWidth = Math.max(3, px * 0.12);
+        ctx.lineCap = 'square';
+        ctx.beginPath();
+        for (const e of sketchPlan.walls) {
+          const [wx, wy, side] = e.split(',');
+          const x = Number(wx), y = Number(wy);
+          if (side === 'E') { ctx.moveTo((x + 1) * px, y * px); ctx.lineTo((x + 1) * px, (y + 1) * px); } else { ctx.moveTo(x * px, (y + 1) * px); ctx.lineTo((x + 1) * px, (y + 1) * px); }
+        }
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
+      const PEN_COLOUR = { room: 'rgba(255,214,120,0.95)', passage: 'rgba(120,220,255,0.95)', mark: 'rgba(255,140,200,0.95)', wall: 'rgba(240,240,250,0.95)' };
+      for (const st of sketch.strokes) drawStroke(st, PEN_COLOUR[st.pen], Math.max(2, px * 0.07));
+      if (strokeRef.current) drawStroke({ ...strokeRef.current, mark: sketchMark }, '#ffffff', Math.max(2.5, px * 0.09));
+      ctx.restore();
     }
 
     // 6c. Contacts. The fight is played with miniatures, so these are not
@@ -2247,6 +2486,17 @@ export default function BattleMap({
           // a green brush would read as "this adds deck".
           : mode === 'ground' ? 'rgba(0,229,255,0.35)'
             : 'rgba(46,204,113,0.4)');
+    } else if (hoverEdge && mode === 'wall') {
+      const e = hoverEdge;
+      const on = hasWall(m.walls, e);
+      ctx.save();
+      ctx.strokeStyle = on ? 'rgba(231,76,60,0.95)' : 'rgba(46,204,113,0.95)';
+      ctx.lineWidth = Math.max(3, px * 0.12);
+      ctx.beginPath();
+      if (e.bit === WALL_EAST) { ctx.moveTo((e.x + 1) * px, e.y * px); ctx.lineTo((e.x + 1) * px, (e.y + 1) * px); }
+      else { ctx.moveTo(e.x * px, (e.y + 1) * px); ctx.lineTo((e.x + 1) * px, (e.y + 1) * px); }
+      ctx.stroke();
+      ctx.restore();
     } else if (hover && mode === 'obscure') {
       fill(brushCells(hover, brush, m), 'rgba(95,159,85,0.45)');
     } else if (hover && mode === 'noise' && !projecting) {
@@ -2308,7 +2558,7 @@ export default function BattleMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, ov, projecting,
       measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick,
-      tokenTick, noiseKind, zoom, showOptions, startCells, trigId, tab]);
+      tokenTick, noiseKind, zoom, showOptions, startCells, trigId, tab, hoverEdge, strokeTick, sketchPlan]);
 
   // Scrolling and resizing the stage move the window over the deck.
   useEffect(() => {
@@ -2542,7 +2792,7 @@ export default function BattleMap({
        photographs of crates it reads as the deck not having cleared at all. */
     patch({
       floor: {}, doors: {}, markers: {}, cover: {}, hazards: {}, obscuring: {},
-      contacts: {}, ground: {}, explored: {}, viewpoint: null, light: {}, triggers: []
+      contacts: {}, ground: {}, explored: {}, viewpoint: null, light: {}, triggers: [], walls: {}
     });
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
@@ -2645,10 +2895,63 @@ export default function BattleMap({
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
       cover: {}, hazards: {}, markers: {}, contacts: {},
-      explored: {}, viewpoint: null, light: {}, triggers: []
+      explored: {}, viewpoint: null, light: {}, triggers: [], walls: {}
     });
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
+  };
+
+  /* The map from the sketch (plandeck.js), in place of what is drawn: the
+     ground, the grid, the calibration, the trigger zones and the sketch
+     itself are kept, everything that stood on the old map goes, and Undo
+     brings it all back. The seed is kept on the sketch, so the same sketch
+     makes the same map again. */
+  const generateFromSketch = async () => {
+    if (!sketchPlan.rooms.length) { setSketchMsg('Draw a room first: a loop with the Room pen.'); return; }
+    if (Object.keys(m.floor).length && !await confirmInMap({
+      title: 'Replace the map?',
+      body: 'The sketch is built in place of what is drawn here. The ground, the grid size, the calibration and the'
+        + ' sketch are kept. Undo brings this map back.',
+      yes: 'Generate it'
+    })) return;
+    const seed = (sketch.seed || '').trim() || newSeed();
+    const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill });
+    // Another ground chosen for the sketch is the new map's ground.
+    const grounded = sketch.ground && sketch.ground !== m.theme ? { theme: sketch.ground, customTexture: null, ground: {} } : {};
+    patch({
+      floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
+      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls, obscuring: {}, light: {},
+      ...grounded,
+      sketch: { ...sketch, seed }
+    });
+    setSketchMsg(`Built ${d.rooms} room${d.rooms === 1 ? '' : 's'} from the sketch (seed ${seed}).`
+      + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
+  };
+
+  /* The sketch ADDED to the map as it is (plandeck.js's `onto`): everything
+     on it stays, from its floor and doors to the fog already lifted and where
+     the party stands, and what was sketched is built round it, joined to it
+     where a passage was drawn onto it. Nothing is lost, so nothing is asked;
+     Undo takes it back. */
+  const addFromSketch = () => {
+    if (!sketchPlan.rooms.length && !sketchPlan.links.length && !(sketchPlan.walls || []).length) {
+      setSketchMsg('Sketch something to add first: a room, a passage onto the map, or a wall.');
+      return;
+    }
+    const seed = (sketch.seed || '').trim() || newSeed();
+    const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill, onto: m });
+    // The new squares drawn with the ground chosen for the sketch; the map's
+    // own squares keep theirs.
+    const ground = { ...m.ground };
+    if (sketch.ground && sketch.ground !== m.theme) for (const k of Object.keys(d.floor)) if (!m.floor[k]) ground[k] = sketch.ground;
+    patch({
+      floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start, walls: d.walls, ground,
+      sketch: { ...sketch, seed }
+    });
+    const nl = sketchPlan.links.length;
+    setSketchMsg(`Added ${d.rooms} room${d.rooms === 1 ? '' : 's'} and ${nl} passage${nl === 1 ? '' : 's'} to the map (seed ${seed}); `
+      + 'everything already on it is kept. Clear the sketch to draw what comes next.'
+      + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
   };
 
   /* Generates a floor with the same Gemini pipeline the portraits use. The
@@ -2865,7 +3168,7 @@ export default function BattleMap({
     if (mode === 'obscure') {
       add('density', 'Density', OBSCURING.map((o) => radio(o.id, `${o.name} \u00b7 stops sight after ${o.blocksAfterFt} ft`, obscureType === o.id, () => setObscureType(o.id))));
     }
-    if (mode === 'door') add('door', 'Door kind', DOOR_KINDS.map((d) => radio(d.id, `${d.name} \u00b7 AC ${d.ac}`, doorKind === d.id, () => setDoorKind(d.id))));
+    if (mode === 'door') add('door', 'Door kind', DOOR_KINDS.map((d) => radio(d.id, d.ac == null ? d.name : `${d.name} \u00b7 AC ${d.ac}`, doorKind === d.id, () => setDoorKind(d.id))));
     if (mode === 'cover') {
       add('cover', 'Cover', COVER_TYPES.map((c) => radio(c.id, `${c.name} \u00b7 ${coverText(c)}`, coverType === c.id, () => setCoverType(c.id))));
       // Reachable with the toolbars hidden, which is how the map is run on a
@@ -2954,7 +3257,7 @@ export default function BattleMap({
        is changed, so a jammed door swapped for an iron one is still jammed. Its
        open, closed and jammed are further up the menu, and "Remove the door"
        is below. */
-    add('h-door', 'Door or trapdoor', DOOR_KINDS.map((d) => radio('dr-' + d.id, `${d.name} \u00b7 AC ${d.ac}`,
+    add('h-door', 'Door or trapdoor', DOOR_KINDS.map((d) => radio('dr-' + d.id, d.ac == null ? d.name : `${d.name} \u00b7 AC ${d.ac}`,
       Boolean(m.doors[hereKey] && m.doors[hereKey].kind === d.id), () => {
         const doors = { ...m.doors };
         const here = doors[hereKey];
@@ -3777,7 +4080,7 @@ export default function BattleMap({
         {mode === 'door' && (<>
           <select value={doorKind} onChange={(e) => setDoorKind(e.target.value)}>
             {DOOR_KINDS.map((d) => (
-              <option key={d.id} value={d.id}>{d.name} · AC {d.ac}</option>
+              <option key={d.id} value={d.id}>{d.ac == null ? d.name : `${d.name} · AC ${d.ac}`}</option>
             ))}
           </select>
           <span className="bm-hint">
@@ -3941,6 +4244,46 @@ export default function BattleMap({
           </datalist>
         </>)}
 
+        {/* The pens sit here, over the map, so changing pen does not mean
+            scrolling to the panel under it and back. */}
+        {mode === 'sketch' && (<>
+          <span role="group" aria-label="Pen" style={{ display: 'contents' }}>
+            {PENS.map((pn) => (
+              <button key={pn.id} type="button" title={pn.note} aria-pressed={sketchPen === pn.id ? 'true' : 'false'}
+                className={'bm-btn' + (sketchPen === pn.id ? '' : ' ghost')} onClick={() => setSketchPen(pn.id)}>{pn.name}</button>
+            ))}
+            {sketchPen === 'passage' && (
+              <select value={sketchPassage} aria-label="Which passage" onChange={(e) => setSketchPassage(e.target.value)}>
+                {PASSAGE_KINDS.map((pk) => <option key={pk.id} value={pk.id} title={pk.note}>{pk.name}</option>)}
+              </select>
+            )}
+            {sketchPen === 'mark' && (<>
+              <select value={sketchMark} aria-label="Which mark" onChange={(e) => setSketchMark(e.target.value)}>
+                {MARKS.map((mk) => <option key={mk.id} value={mk.id} title={mk.note}>{mk.name}</option>)}
+              </select>
+              {sketchMark === 'hazard' && (
+                <select value={sketchHazard} aria-label="Which hazard" onChange={(e) => setSketchHazard(e.target.value)}>
+                  {HAZARD_TYPES.map((hz) => <option key={hz.id} value={hz.id}>{hz.name}</option>)}
+                </select>
+              )}
+              {sketchMark === 'fixture' && (
+                <select value={sketchFixture} aria-label="Which feature" onChange={(e) => setSketchFixture(e.target.value)}>
+                  {MARKER_TYPES.filter((mt) => ['treasure', 'trap'].includes(mt.id))
+                    .map((mt) => <option key={mt.id} value={mt.id}>{mt.name}</option>)}
+                </select>
+              )}
+            </>)}
+          </span>
+        </>)}
+
+        {mode === 'wall' && (
+          <span className="bm-hint">
+            A wall on a grid line, between two squares that are both floor: a partition across a hall, or the wall
+            between two rooms drawn side by side. Click a line to put one up, again to take it down; drag to draw a run.
+            The fog, sight and spells stop at it. Put a door against it and the door stands in it.
+          </span>
+        )}
+
         {mode === 'trigger' && (
           <span className="bm-hint">
             {m.triggers.filter((t) => t.armed).length} armed, {m.triggers.filter((t) => !t.armed).length} spent.
@@ -4019,13 +4362,16 @@ export default function BattleMap({
           onMouseMove={(e) => {
             const pos = posFromEvent(e);
             setHover(pos);
+            if (mode === 'wall') setHoverEdge(edgeFromEvent(e));
             if (spaceRef.current || panOnRef.current || rHeldRef.current) return;   // panning, or turning the map
+            if (e.buttons === 1 && mode === 'wall') { strokeWall(e, false); return; }
+            if (mode === 'sketch') { if (e.buttons === 1) moveStroke(fracFromEvent(e)); return; }
             if (e.buttons === 1 && (mode === 'paint' || mode === 'erase' || mode === 'ground' || mode === 'obscure'
               || (mode === 'trigger' && tab === 'build'))) {
               applyAt(pos, true);
             }
           }}
-          onMouseLeave={() => setHover(null)}
+          onMouseLeave={() => { setHover(null); setHoverEdge(null); }}
           onMouseDown={(e) => {
             // R held: this click turns the map, a quarter turn clockwise, or
             // anticlockwise with Shift, and does nothing else.
@@ -4034,12 +4380,74 @@ export default function BattleMap({
               rotateMapBy(e.shiftKey ? -1 : 1);
               return;
             }
+            if (e.button === 0 && mode === 'wall') { strokeWall(e, true); return; }
+            if (e.button === 0 && mode === 'sketch') { startStroke(fracFromEvent(e)); return; }
             if (e.button === 0) applyAt(posFromEvent(e), false, e.shiftKey, e.altKey, e.ctrlKey || e.metaKey);
           }}
           style={{ cursor: mode === 'measure' || mode === 'overlay' ? 'crosshair' : 'pointer' }}
         />
         </div>
       </div>
+
+      {showOptions && mode === 'sketch' && (
+        <div className="bm-gen">
+          <div className="bm-sechead"><h4>Sketch</h4></div>
+          <p className="bm-hint">
+            Show the map what you mean. Draw each room as a loop with the Room pen (a loop that fills its corners is a
+            room, a rounder one a chamber or cave), each passage as a line from one room to another, a wall across a room
+            to split it, and mark what matters. Generate from sketch builds the map: rooms where you drew them, corridors
+            along your lines, doors where they meet. Add to the map builds them into the map as it is instead, keeping
+            everything on it, and joins a passage drawn onto it. The sketch stays with the map so it can be made again.
+          </p>
+          <p className="bm-hint" role="status">
+            <strong>Read as:</strong> {describePlan(sketchPlan)}
+            {sketchPlan.unclear.length > 0 && <>{' '}Not sure of: {sketchPlan.unclear.join(' ')}</>}
+          </p>
+          {sketch.notes && sketch.notes.length > 0 && (
+            <p className="bm-hint"><strong>From the picture:</strong> {sketch.notes.join(' \u00b7 ')}</p>
+          )}
+          <div className="bm-bar">
+            <label className="bm-num"><span>Layout</span>
+              <select value={sketch.layout} aria-label="Layout" onChange={(e) => setSketch({ ...sketch, layout: e.target.value })}
+                disabled={!sketch.strokes.length && !sketch.plan}>
+                {LAYOUTS.map((ly) => <option key={ly.id} value={ly.id} title={ly.note}>{ly.name}</option>)}
+              </select>
+            </label>
+            <label className="bm-num"><span>Ground</span>
+              <select value={sketch.ground || ''} aria-label="Ground for the sketch" onChange={(e) => setSketch({ ...sketch, ground: e.target.value })}
+                disabled={!sketch.strokes.length && !sketch.plan}>
+                <option value="">{`This map${'\u2019'}s ground (${theme.name})`}</option>
+                <optgroup label="Built in">
+                  {MAP_THEMES.filter((t) => t.id !== m.theme).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </optgroup>
+                {customThemes.length > 0 && (
+                  <optgroup label="Saved grounds">
+                    {customThemes.filter((t) => t.id !== m.theme).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+            <label className="bm-num"><input type="checkbox" checked={sketch.fill} disabled={!sketch.strokes.length && !sketch.plan}
+              onChange={(e) => setSketch({ ...sketch, fill: e.target.checked })} /><span>Fill the rest of the grid</span></label>
+            <label className="bm-num"><span>Seed</span>
+              <input type="text" className="bm-field" style={{ width: 90 }} value={sketch.seed} placeholder="random" aria-label="Sketch seed"
+                disabled={!sketch.strokes.length && !sketch.plan && !sketch.example}
+                onChange={(e) => setSketch({ ...sketch, seed: e.target.value.toUpperCase().slice(0, 40) })} />
+            </label>
+          </div>
+          <div className="bm-bar">
+            <button type="button" className="bm-btn" disabled={!sketchPlan.rooms.length} onClick={generateFromSketch}
+              title="Build the map from the sketch, in place of what is drawn here">Generate from sketch</button>
+            <button type="button" className="bm-btn" disabled={!Object.keys(m.floor).length || (!sketchPlan.rooms.length && !sketchPlan.links.length && !(sketchPlan.walls || []).length)}
+              onClick={addFromSketch} title="Build what is sketched into the map as it is, keeping everything on it">Add to the map</button>
+            <button type="button" className="bm-btn ghost" disabled={!sketch.strokes.length && !sketch.example}
+              onClick={() => setSketch({ ...sketch, seed: newSeed() })}>New seed</button>
+            <button type="button" className="bm-btn ghost" disabled={!sketch.strokes.length && !sketch.plan}
+              onClick={() => { setSketch({ ...sketch, strokes: [], plan: null, notes: [] }); setSketchMsg('Sketch cleared. Undo brings it back.'); }}>Clear the sketch</button>
+          </div>
+          {sketchMsg && <p className="bm-hint" role="status">{sketchMsg}</p>}
+        </div>
+      )}
 
       {/* Below the map, not above it: painting the first square of a zone
           opens the trigger's settings, and above the map that would push the
