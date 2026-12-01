@@ -17,6 +17,11 @@ import {
   setStartRoom, startPlay, playDoor, regionAt
 } from './battlemap.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
+import {
+  TRIGGER_WHEN, TRIGGER_DOORS, TRIGGER_PRESETS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger,
+  rearmAll, anyArmed, applyTriggerPreset
+} from './triggers.js';
+import { springTriggers, springNow } from './triggerfire.js';
 import { load, save } from './store.js';
 import { overlayOf, overlayKindFor, FEET_PER_SQUARE, CONE_HALF_ANGLE_DEG, coverDegree, footprintSquares } from './rules.js';
 import { WEAPONS, SPELLS, MONSTERS, entryFor, weaponKey, spellKey, spellLabel, monsterByName, monsterLabel } from './library.js';
@@ -45,6 +50,15 @@ import { ENVIRONMENTS, CONDITIONS, MAX_DESCRIBE } from '../lib/mapprompt.js';
    in the square, small enough to sit in the panel beside its controls. */
 const CROP_BOX = 240;
 
+/* How a room with a light of its own is shaded. Darkness is drawn dark but
+   not black, so the table can still see the shape of the room it is in. */
+const LIGHT_SHADE = {
+  dim: 'rgba(0,0,0,0.32)',
+  dark: 'rgba(0,0,0,0.62)',
+  fog: 'rgba(190,198,210,0.22)',
+  rain: 'rgba(120,140,170,0.2)'
+};
+
 const MODES = [
   { id: 'stamp', label: 'Stamp tile', icon: 'stamp' },
   { id: 'paint', label: 'Paint floor', icon: 'paint' },
@@ -59,6 +73,7 @@ const MODES = [
   { id: 'start', label: 'Starting room', icon: 'flag' },
   { id: 'fog', label: 'Fog and doors in play', icon: 'fog' },
   { id: 'marker', label: 'Marker', icon: 'marker' },
+  { id: 'trigger', label: 'Trigger zones', icon: 'trigger' },
   { id: 'overlay', label: 'Overlay', icon: 'overlay' },
   { id: 'measure', label: 'Measure', icon: 'measure' }
 ];
@@ -68,8 +83,8 @@ const MODES = [
    and revealing a room has none while the map is being drawn. Build holds the
    tools that make the map; Play holds the ones that run it, with the fog and
    the doors in one place, clickable. Measure is wanted in both. */
-const BUILD_TOOLS = ['stamp', 'paint', 'ground', 'erase', 'door', 'cover', 'hazard', 'obscure', 'start', 'marker', 'measure'];
-const PLAY_TOOLS = ['fog', 'contact', 'noise', 'overlay', 'measure'];
+const BUILD_TOOLS = ['stamp', 'paint', 'ground', 'erase', 'door', 'cover', 'hazard', 'obscure', 'start', 'marker', 'trigger', 'measure'];
+const PLAY_TOOLS = ['fog', 'contact', 'noise', 'trigger', 'overlay', 'measure'];
 const toolsOf = (tab) => MODES.filter((x) => (tab === 'play' ? PLAY_TOOLS : BUILD_TOOLS).includes(x.id));
 
 // The weapons, melee first and then ranged, each by name: the picker for the
@@ -99,6 +114,7 @@ const ICONS = {
   marker: <><path d="M12 21s-7-6-7-11a7 7 0 0114 0c0 5-7 11-7 11z" /><circle cx="12" cy="10" r="2.5" /></>,
   flag: <><path d="M6 21V4" /><path d="M6 4h11l-2.5 4L17 12H6" /></>,
   overlay: <><circle cx="12" cy="12" r="6" /><path d="M12 2v5M12 17v5M2 12h5M17 12h5" /></>,
+  trigger: <><path d="M4 4h16v16H4z" strokeDasharray="3 2.5" /><path d="M12 8v5M12 16v.5" /></>,
   measure: <><path d="M3 17L17 3l4 4L7 21z" /><path d="M7 13l2 2M10 10l2 2M13 7l2 2" /></>,
   undo: <><path d="M9 14L4 9l5-5" /><path d="M4 9h10a6 6 0 010 12h-3" /></>,
   redo: <><path d="M15 14l5-5-5-5" /><path d="M20 9H10a6 6 0 000 12h3" /></>,
@@ -522,7 +538,11 @@ const coverText = (c) => {
 
 export default function BattleMap({
   map, onChange, historyKey = null, win = null, customThemes = [], onSaveTheme = null,
-  decks = [], onSaveDeck = null, onLoadDeck = null, onDeleteDeck = null
+  decks = [], onSaveDeck = null, onLoadDeck = null, onDeleteDeck = null,
+  /* TRIGGER ZONES (triggers.js): what to do when triggers go off. The owner
+     keeps what went off, so the DM reads the note on their own screen and
+     never on the table's. */
+  onTriggers = null
 }) {
   const m = useMemo(() => readMap(map), [map]);
   const theme = resolveTheme(m.theme, customThemes);
@@ -540,6 +560,9 @@ export default function BattleMap({
   const [tileId, setTileId] = useState('corridor_1x5');
   const [rotation, setRotation] = useState(0);
   const [markerType, setMarkerType] = useState('objective');
+  // The trigger zone being painted, and whether this stroke adds or lifts.
+  const [trigId, setTrigId] = useState(null);
+  const trigStrokeRef = useRef(null);
   const [brush, setBrush] = useState(1);
   // How big a cloud the right-click menu lays: smoke is an area, and one square
   // of it is no smoke at all. Apart from the brush so changing one is not
@@ -769,10 +792,31 @@ export default function BattleMap({
     setHistTick((t) => t + 1);
   };
 
+  /* Every change to a map being PLAYED is asked whether it set a trigger
+     off: the party placed in a zone, or a zone come into view. What went off
+     is applied in the same write, so one undo takes back the step and the
+     trap together. */
   const patch = (next) => {
     if (!onChange) return;
     if (!gestureRef.current) { remember(m); gestureRef.current = true; }
-    onChange({ ...m, ...next });
+    let merged = { ...m, ...next };
+    if (tabRef.current === 'play' && merged.fog && anyArmed(m.triggers)) {
+      const s = springTriggers(m, merged);
+      if (s.fired.length) {
+        merged = s.map;
+        if (onTriggers) onTriggers(s.fired);
+      }
+    }
+    onChange(merged);
+  };
+  // Sprung by the DM's hand, armed or not, as its own undoable step.
+  const fireByHand = (t) => {
+    if (!onChange || !t) return;
+    const s = springNow(m, t);
+    remember(m);
+    gestureRef.current = false;
+    onChange(s.map);
+    if (onTriggers) onTriggers(s.fired);
   };
 
   // Refs rather than closures: the key handler is bound once, and the
@@ -1159,12 +1203,13 @@ export default function BattleMap({
       const hazards = { ...m.hazards };
       const ground = { ...m.ground };
       const obscuring = { ...m.obscuring };
+      const light = { ...m.light };
       for (const c of cells) {
         const ck = cellKey(c.x, c.y);
         delete doors[ck]; delete markers[ck]; delete cover[ck]; delete hazards[ck];
-        delete ground[ck]; delete obscuring[ck];
+        delete ground[ck]; delete obscuring[ck]; delete light[ck];
       }
-      patch({ floor: paintCells(m.floor, cells, false), doors, markers, cover, hazards, ground, obscuring });
+      patch({ floor: paintCells(m.floor, cells, false), doors, markers, cover, hazards, ground, obscuring, light });
       return;
     }
     // Foliage and smoke are laid down by dragging, like the deck itself, and
@@ -1184,6 +1229,30 @@ export default function BattleMap({
     // clicked square by square.
     if (mode === 'fog' && dragging) {
       patch({ explored: { ...m.explored, [k]: true } });
+      return;
+    }
+    /* TRIGGER ZONES. Played, a click on a zone springs it by hand. Built, a
+       click or a drag paints squares into the zone in hand, or lifts them
+       when the stroke began on one of its squares; with none in hand, the
+       first square starts a new one. */
+    if (mode === 'trigger') {
+      if (tabRef.current === 'play') {
+        if (!dragging) fireByHand(triggerAt(m.triggers, k));
+        return;
+      }
+      const cur = trigId ? triggerById(m.triggers, trigId) : null;
+      if (!cur) {
+        if (dragging) return;
+        const t = newTrigger(m.triggers.length + 1);
+        setTrigId(t.id);
+        trigStrokeRef.current = true;
+        patch({ triggers: paintTrigger([...m.triggers, t], t.id, [k], true) });
+        return;
+      }
+      if (!dragging) trigStrokeRef.current = !cur.cells.includes(k);
+      const on = trigStrokeRef.current;
+      if (on === null || cur.cells.includes(k) === on) return;
+      patch({ triggers: paintTrigger(m.triggers, cur.id, [k], on) });
       return;
     }
     if (dragging) return;   // the rest place one thing per click
@@ -1875,6 +1944,16 @@ export default function BattleMap({
         ctx.restore();
       });
 
+      // 3e. Light by the room: a room gone dark is drawn dark, on both screens,
+      //     because the table can see the torches went out. The map's own
+      //     light is a ruling, not a picture, and is not drawn.
+      each(m.light, (cx, cy, id) => {
+        const shade = LIGHT_SHADE[id];
+        if (!shade || !m.floor[cellKey(cx, cy)]) return;
+        ctx.fillStyle = shade;
+        ctx.fillRect(cx * px, cy * px, px, px);
+      });
+
       // 4. The grid, for the table to count squares off. Only the lines in
       //    view: a deck 500 across has a thousand of them.
       ctx.save();
@@ -1977,6 +2056,39 @@ export default function BattleMap({
             if (!shown[x + ',' + y]) ctx.fillRect(x * px, y * px, px, px);
           }
         }
+      }
+
+      // 6b2. Trigger zones: the DM's own, over their dimmed fog. Never on the
+      //      table's screen.
+      if (m.triggers.length && !projecting) {
+        ctx.save();
+        for (const t of m.triggers) {
+          const on = mode === 'trigger' && t.id === trigId;
+          ctx.fillStyle = t.armed ? `rgba(168,85,247,${on ? 0.3 : 0.16})` : 'rgba(140,140,150,0.12)';
+          const pts = t.cells.map(parseKey).filter((c) => c && c.x >= c0 && c.x <= c1 && c.y >= r0 && c.y <= r1);
+          for (const c of pts) ctx.fillRect(c.x * px, c.y * px, px, px);
+          if (!pts.length) continue;
+          ctx.setLineDash([px * 0.15, px * 0.1]);
+          ctx.strokeStyle = t.armed ? 'rgba(200,140,255,0.9)' : 'rgba(170,170,180,0.6)';
+          ctx.lineWidth = Math.max(1.5, px * (on ? 0.07 : 0.04));
+          const inSet = new Set(t.cells);
+          ctx.beginPath();
+          for (const c of pts) {
+            const x0 = c.x * px, y0 = c.y * px;
+            if (!inSet.has(c.x + ',' + (c.y - 1))) { ctx.moveTo(x0, y0); ctx.lineTo(x0 + px, y0); }
+            if (!inSet.has(c.x + ',' + (c.y + 1))) { ctx.moveTo(x0, y0 + px); ctx.lineTo(x0 + px, y0 + px); }
+            if (!inSet.has((c.x - 1) + ',' + c.y)) { ctx.moveTo(x0, y0); ctx.lineTo(x0, y0 + px); }
+            if (!inSet.has((c.x + 1) + ',' + c.y)) { ctx.moveTo(x0 + px, y0); ctx.lineTo(x0 + px, y0 + px); }
+          }
+          ctx.stroke();
+          ctx.setLineDash([]);
+          const first = pts[0];
+          ctx.font = `${Math.max(9, Math.floor(px * 0.26))}px system-ui, sans-serif`;
+          ctx.textAlign = 'left';
+          ctx.fillStyle = t.armed ? 'rgba(235,215,255,0.95)' : 'rgba(200,200,205,0.8)';
+          ctx.fillText((t.name || 'Trigger') + (t.armed ? '' : ' \u2713'), first.x * px + 3, first.y * px + Math.max(10, px * 0.3));
+        }
+        ctx.restore();
       }
     }
 
@@ -2196,7 +2308,7 @@ export default function BattleMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, ov, projecting,
       measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick,
-      tokenTick, noiseKind, zoom, showOptions, startCells]);
+      tokenTick, noiseKind, zoom, showOptions, startCells, trigId, tab]);
 
   // Scrolling and resizing the stage move the window over the deck.
   useEffect(() => {
@@ -2417,7 +2529,7 @@ export default function BattleMap({
     if (!await confirmInMap({
       title: 'Clear the map?',
       body: 'Everything drawn on this map goes: the floor and its walls, the doors,'
-        + ' cover, hazards, foliage, markers, contacts, painted terrain and what the'
+        + ' cover, hazards, foliage, markers, contacts, trigger zones, painted terrain and what the'
         + ' party has explored. The grid size, the ground and the calibration stay.',
       yes: 'Clear it'
     })) return;
@@ -2430,7 +2542,7 @@ export default function BattleMap({
        photographs of crates it reads as the deck not having cleared at all. */
     patch({
       floor: {}, doors: {}, markers: {}, cover: {}, hazards: {}, obscuring: {},
-      contacts: {}, ground: {}, explored: {}, viewpoint: null
+      contacts: {}, ground: {}, explored: {}, viewpoint: null, light: {}, triggers: []
     });
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
@@ -2533,7 +2645,7 @@ export default function BattleMap({
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
       cover: {}, hazards: {}, markers: {}, contacts: {},
-      explored: {}, viewpoint: null
+      explored: {}, viewpoint: null, light: {}, triggers: []
     });
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
@@ -2791,6 +2903,14 @@ export default function BattleMap({
       a.push({ key: 'd-open', label: `${noun}: open it`, checked: dr.state === 'open', run: () => clickDoor(dc, 'open') });
       a.push({ key: 'd-closed', label: `${noun}: close it`, checked: dr.state === 'closed', run: () => clickDoor(dc, 'closed') });
       a.push({ key: 'd-jammed', label: `${noun}: jam it`, checked: dr.state === 'jammed', run: () => clickDoor(dc, 'jammed') });
+    }
+    // The trap under the pointer, sprung by hand: what the DM does when the
+    // party walks onto it some way the map was not told about. On the
+    // projector it does not say which trap, since the table can read it.
+    const tz = dc ? triggerAt(m.triggers, cellKey(dc.x, dc.y)) : null;
+    if (tz && m.fog) {
+      a.push({ key: 't-spring', label: projecting ? 'Spring the trigger here' : `Spring \u201c${tz.name || 'Trigger'}\u201d${tz.armed ? '' : ' (spent)'}`,
+        run: () => fireByHand(tz) });
     }
     if (mode === 'stamp') a.push({ key: 'rot', label: `Rotate the tile (now ${rotation}\u00b0)`, hint: 'R', run: () => setRotation((r) => (r + 90) % 360) });
     if (mode === 'ground') {
@@ -3821,6 +3941,13 @@ export default function BattleMap({
           </datalist>
         </>)}
 
+        {mode === 'trigger' && (
+          <span className="bm-hint">
+            {m.triggers.filter((t) => t.armed).length} armed, {m.triggers.filter((t) => !t.armed).length} spent.
+            {tab === 'play' ? ' Click a zone to spring it by hand.' : ''}
+          </span>
+        )}
+
         {mode === 'overlay' && (<>
           <label className="bm-num"><input type="checkbox" checked={showRings}
             onChange={(e) => setShowRings(e.target.checked)} /><span>Range bands</span></label>
@@ -3893,7 +4020,8 @@ export default function BattleMap({
             const pos = posFromEvent(e);
             setHover(pos);
             if (spaceRef.current || panOnRef.current || rHeldRef.current) return;   // panning, or turning the map
-            if (e.buttons === 1 && (mode === 'paint' || mode === 'erase' || mode === 'ground' || mode === 'obscure')) {
+            if (e.buttons === 1 && (mode === 'paint' || mode === 'erase' || mode === 'ground' || mode === 'obscure'
+              || (mode === 'trigger' && tab === 'build'))) {
               applyAt(pos, true);
             }
           }}
@@ -3912,6 +4040,90 @@ export default function BattleMap({
         />
         </div>
       </div>
+
+      {/* Below the map, not above it: painting the first square of a zone
+          opens the trigger's settings, and above the map that would push the
+          map down under the pointer in the middle of the stroke. */}
+      {showOptions && mode === 'trigger' && (() => {
+        const cur = trigId ? triggerById(m.triggers, trigId) : null;
+        const set = (patchT) => patch({ triggers: updateTrigger(m.triggers, cur.id, patchT) });
+        const pick = (label, value, onSet, options, aria) => (
+          <label className="bm-num"><span>{label}</span>
+            <select value={value} aria-label={aria || label} onChange={(e) => onSet(e.target.value)}>
+              {options.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+            </select>
+          </label>
+        );
+        return (
+          <div className="bm-gen">
+            <div className="bm-sechead"><h4>Trigger zones</h4></div>
+            <p className="bm-hint">
+              {tab === 'build'
+                ? 'Squares that do something when the party gets there. Pick a trigger and paint its squares; a stroke that starts on one of its squares lifts them. With none picked, the first square painted starts a new one.'
+                : 'They go off on their own: when the party is placed on one (revealing where they stand, or opening a door from it) or when one first comes into view. Click a zone to spring it by hand. Only you see them.'}
+            </p>
+            <div className="bm-bar">
+              <select value={cur ? cur.id : ''} aria-label="Trigger in hand" onChange={(e) => setTrigId(e.target.value || null)}>
+                <option value="">{tab === 'build' ? '\u2014 a new one \u2014' : '\u2014 pick one \u2014'}</option>
+                {m.triggers.map((t) => (
+                  <option key={t.id} value={t.id}>{t.name || 'Trigger'} ({t.armed ? 'armed' : 'spent'}, {t.cells.length} sq)</option>
+                ))}
+              </select>
+              {tab === 'build' && (
+                <button type="button" className="bm-btn" onClick={() => setTrigId(null)}>New trigger</button>
+              )}
+              {m.triggers.some((t) => !t.armed) && (
+                <button type="button" className="bm-btn ghost" onClick={() => patch({ triggers: rearmAll(m.triggers) })}>Arm them all</button>
+              )}
+            </div>
+            {cur && (<>
+              <div className="bm-bar">
+                <input className="bm-field" value={cur.name} maxLength={40} aria-label="Trigger name"
+                  onChange={(e) => set({ name: e.target.value })} />
+                {pick('Goes off', cur.when, (v) => set({ when: v }), TRIGGER_WHEN.map((w) => [w.id, w.name]), 'When it goes off')}
+                <label className="bm-num"><input type="checkbox" checked={!cur.once}
+                  onChange={(e) => set({ once: !e.target.checked })} /><span>Every time</span></label>
+                <span className="bm-hint">{cur.cells.length} square{cur.cells.length === 1 ? '' : 's'} {'\u00b7'} {cur.armed ? 'armed' : 'spent'}</span>
+              </div>
+              <div className="bm-bar">
+                <label className="bm-num"><span>Ready-made</span>
+                  <select value="" aria-label="Fill this trigger in from a ready-made trap"
+                    onChange={(e) => { if (e.target.value) patch({ triggers: m.triggers.map((t) => (t.id === cur.id ? applyTriggerPreset(t, e.target.value) : t)) }); }}>
+                    <option value="">{'\u2014 fill it in from \u2014'}</option>
+                    {TRIGGER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+                <span className="bm-hint">Sets what it does and the roll to call; its squares stay.</span>
+              </div>
+              <div className="bm-bar">
+                <label className="bm-num"><input type="checkbox" checked={cur.reveal}
+                  onChange={(e) => set({ reveal: e.target.checked })} /><span>Lift the fog off its room</span></label>
+                <label className="bm-num"><input type="checkbox" checked={cur.contacts}
+                  onChange={(e) => set({ contacts: e.target.checked })} /><span>Bring out what waits in its room</span></label>
+                {pick('Doors', cur.doors, (v) => set({ doors: v }), TRIGGER_DOORS.map((d) => [d.id, d.name]), 'Its room\u2019s doors')}
+              </div>
+              <div className="bm-bar">
+                {pick('Light', cur.light, (v) => set({ light: v }), [['', 'Leave the light'], ...LIGHTING_PRESETS.map((lp) => [lp.id, lp.name])], 'Its room\u2019s light')}
+                {pick('Sets off', cur.hazard, (v) => set({ hazard: v }), [['', 'Nothing'], ...HAZARD_TYPES.map((h) => [h.id, h.name])], 'A hazard on its squares')}
+                {pick('Fills with', cur.obscure, (v) => set({ obscure: v }), [['', 'Nothing'], ...OBSCURING.map((o) => [o.id, o.name])], 'A cloud in its room')}
+                {pick('Noise', cur.noise, (v) => set({ noise: v }), [['', 'None'], ...NOISE.map((n) => [n.id, n.name])], 'A noise from it')}
+              </div>
+              <textarea className="bm-ta" rows={2} value={cur.note} maxLength={600} aria-label="Note for the DM"
+                placeholder={'For you alone: what happened, and what they roll. \u201cClick. DC 13 Dexterity save or fall.\u201d'}
+                onChange={(e) => set({ note: e.target.value })} />
+              <div className="bm-bar">
+                <button type="button" className="bm-btn" onClick={() => fireByHand(cur)}
+                  disabled={!m.fog} title={m.fog ? '' : 'Turn the fog on (Play) to run the map first'}>Spring it now</button>
+                <button type="button" className="bm-btn ghost" onClick={() => set({ armed: !cur.armed })}>{cur.armed ? 'Disarm it' : 'Arm it'}</button>
+                <button type="button" className="bm-btn ghost" onClick={() => {
+                  patch({ triggers: m.triggers.filter((t) => t.id !== cur.id) });
+                  setTrigId(null);
+                }}>Take the trigger off</button>
+              </div>
+            </>)}
+          </div>
+        );
+      })()}
 
       {/* Deliberately outside the toolbars' own gate: the map is run with the
           options hidden on a projector, and a question asked there has to be

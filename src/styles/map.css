@@ -753,3 +753,48 @@
 .bm-tip .bm-btn {
   flex: 0 0 auto;
 }
+
+/* ---- trigger zones ---- */
+
+/* The DM's note for a trigger. */
+.bm-ta {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: var(--space-xs) 0 var(--space-sm);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* What went off, on the DM's screen and never the table's. Floated over the
+   page rather than above the map, so a trap going off does not push the map
+   down under the DM's next click. */
+.bm-sprung {
+  position: fixed;
+  right: var(--space-md);
+  bottom: var(--space-md);
+  z-index: 50;
+  max-width: min(440px, calc(100vw - 2 * var(--space-md)));
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid rgba(200, 140, 255, 0.6);
+  border-radius: var(--radius-md);
+  background: rgba(40, 16, 60, 0.9);
+  color: #f1e8ff;
+}
+.bm-sprung p {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.bm-sprung strong {
+  color: #d8b4fe;
+}
+.bm-sprung .bm-btn.ghost {
+  color: #f1e8ff;
+  border-color: rgba(216, 180, 254, 0.7);
+}
+/* A panel under the map, rather than over it. */
+.bm-stage + .bm-gen {
+  margin-top: var(--space-md);
+}
