@@ -301,6 +301,11 @@ export const EMPTY_MAP = {
      south side. They stop what a wall stops: the fog's rooms, sight, a
      spell's area. */
   walls: {},            // { 'x,y': 1 | 2 | 3 }
+  /* How the outer wall is DRAWN round the map (maplook.js shapeLoop):
+     'square' along the squares, 'chamfer' with the outer corners cut, or
+     'organic' worn into rock for a cave. Only the picture: every rule stays
+     on the squares. */
+  outline: 'square',
   /* PER-CELL GROUND. One deck is rarely one terrain: a dungeon crawl runs
      from the ice outside to the deck plate inside, and an agri-world fight
      crosses ploughed soil, an irrigation ditch and the rockcrete apron.
@@ -574,6 +579,10 @@ export const LIGHTING_PRESETS = [
 ];
 export const lightingById = (id) => LIGHTING_PRESETS.find((p) => p.id === id) || LIGHTING_PRESETS[0];
 
+/* How the outer wall can be drawn (see EMPTY_MAP.outline, maplook.js). */
+export const OUTLINES = ['square', 'chamfer', 'organic'];
+export const OUTLINE_NAMES = { square: 'Square', chamfer: 'Cut corners', organic: 'Rock (caves)' };
+
 export const MARKER_TYPES = [
   { id: 'trap', name: 'Trap', colour: '#e74c3c' },
   { id: 'objective', name: 'Objective', colour: '#f1c40f' },
@@ -818,6 +827,7 @@ export function readMap(m) {
     mmPerSquare: int(src.mmPerSquare, EMPTY_MAP.mmPerSquare, 5, 100),
     fog: Boolean(src.fog),
     lighting: lightingById(src.lighting).id,
+    outline: OUTLINES.includes(src.outline) ? src.outline : 'square',
     /* Only ever an image data URL, and bounded. It rides along in the saved
        deck, so an oversized one would quietly bloat every read and write of
        the GM's library; and a non-data URL here would let a saved document

@@ -113,6 +113,18 @@ by side. Click a line to put one up or take it down, drag for a run. The fog,
 line of sight and spell areas all stop at it, and a door placed against it
 stands in it as its doorway.
 
+## How it looks
+
+Walls are drawn as structure, the way the Rogue Trader builder draws them: each
+ground has its own wall material (dressed stone, crypt marble, tavern timber,
+hedge, ice), lit from the top left with a pale edge, a dark edge and an accent
+trim, and they cast a soft shadow onto the floor. Partitions are thinner than
+outer walls. Each room lays the floor tile its own way round, so the repeat of a
+big map disappears, and a faint grime breaks it up further. Under **Grid, scale
+and light**, **Walls** draws the outer wall square, with cut corners, or worn
+into rock; caves (Natural caves, or a sketch in the Caverns layout) pick rock on
+their own. It is only the picture: every rule stays on the squares.
+
 ## Trigger zones
 
 The **Trigger zones** tool (on both tabs) paints squares that do something when
@@ -174,6 +186,7 @@ src/sketchread.js    reading strokes (or a picture's reading) into a plan
 src/plandeck.js      building a map from a plan: rooms, routed corridors, doors
 src/caverns.js       caves cut into caverns at their necks (Caverns layout, Natural caves)
 src/wfc.js           growing a map from a painted example (wave function collapse)
+src/maplook.js       how the map looks: wall materials, room-turned floors, grime, outlines
 lib/sketchprompt.js  reading a photographed sketch into a plan (prompt + reader)
 src/sketchpicture.js the picture under the sketch, shrunk and sent to be read
 src/triggers.js      trigger zones: the record and the ready-made traps
