@@ -30,6 +30,7 @@
 
 import { rangeBand, RANGE_EFFECT, FEET_PER_SQUARE, coverDegree, CONE_HALF_ANGLE_DEG } from './rules.js';
 import { spriteRole } from './spritesheet.js';
+import { readTriggers, rearmAll } from './triggers.js';
 
 /* ------------------------------ themes ------------------------------ */
 
@@ -305,6 +306,11 @@ export const EMPTY_MAP = {
   hazards: {},          // { 'x,y': hazardTypeId } — dangerous to stand in
   obscuring: {},        // { 'x,y': densityId } — foliage and smoke, see OBSCURING
   lighting: 'bright',   // see LIGHTING_PRESETS
+  /* LIGHT BY THE ROOM. The map has one light (`lighting`), and any square can
+     be given its own: the room where the torches were blown out, the cellar a
+     Darkness spell went up in. A square with none is in the map's light. Set
+     by trigger zones (triggers.js) as much as by hand. */
+  light: {},            // { 'x,y': lightingId }
   markers: {},          // { 'x,y': { type, label } } — scenery
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
@@ -328,7 +334,9 @@ export const EMPTY_MAP = {
      what is out there, and the one thing fog is allowed to leak — a sense
      sweep turns a hidden contact into a ping, which says something is there
      without saying what, or opening the map around it. */
-  contacts: {}          // { 'x,y': { name, state } }
+  contacts: {},         // { 'x,y': { name, state } }
+  // Squares that do something when the party gets there (see triggers.js).
+  triggers: []
 };
 
 // ~1.5MB of base64, which is a 768px JPEG with room to spare. Past this a
@@ -659,7 +667,7 @@ export function packLayer(layerObj) {
 
 // Layers that run into the thousands on a big deck. Doors, markers and
 // contacts are a handful of records each and stay as they are.
-const PACKED_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'explored'];
+const PACKED_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'explored', 'light'];
 const PACK_FROM = 64;     // below this a plain layer is smaller and easier to read
 
 /* The map as it should be stored. Round-trips exactly through readMap.
@@ -728,6 +736,13 @@ export function readMap(m) {
      built-in list here is the bug that silently moved every deck built on a
      generated floor back to the default. resolveTheme decides, at the point
      of drawing, where the library is actually in hand. */
+  const light = layer(src.light, (raw) => {
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (parseKey(k) && LIGHTING_PRESETS.some((p) => p.id === v)) out[k] = v;
+    }
+    return out;
+  });
   const ground = layer(src.ground, (raw) => {
     const out = {};
     for (const [k, v] of Object.entries(raw)) {
@@ -802,8 +817,15 @@ export function readMap(m) {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
       return floor[cellKey(x, y)] ? { x, y } : null;
     })(),
-    floor, doors, cover, hazards, obscuring, markers, explored, contacts, ground
+    floor, doors, cover, hazards, obscuring, markers, explored, contacts, ground, light,
+    triggers: readTriggers(src.triggers)
   };
+}
+
+/* The light a square is fought in: its own, or the map's. */
+export function lightAt(map, x, y) {
+  const m = readMap(map);
+  return lightingById(m.light[cellKey(x, y)] || m.lighting);
 }
 
 /* Every ground a deck actually draws with, the deck's own first. What the
@@ -1111,11 +1133,12 @@ export function setStartRoom(map, pos) {
 export function startPlay(map) {
   const m = readMap(map);
   if (!m.start || !m.floor[cellKey(m.start.x, m.start.y)]) {
-    return { fog: true, explored: {}, viewpoint: null };
+    return { fog: true, explored: {}, viewpoint: null, triggers: rearmAll(m.triggers) };
   }
   const explored = {};
   for (const c of regionAt(m, m.start)) explored[cellKey(c.x, c.y)] = true;
-  return { fog: true, explored, viewpoint: { x: m.start.x, y: m.start.y } };
+  // Every trap set again: last session's sprung pit is tonight's.
+  return { fog: true, explored, viewpoint: { x: m.start.x, y: m.start.y }, triggers: rearmAll(m.triggers) };
 }
 
 /* What a click on a door does in play: the patch to write, or null when there
@@ -1161,6 +1184,30 @@ export function playDoor(map, pos, to = null) {
     if (near.length === 0 && sides.length) patch.viewpoint = sides[0];
   }
   return patch;
+}
+
+/* The doors of the room a square is in. */
+export function roomDoors(map, pos) {
+  const m = readMap(map);
+  return regionAt(m, pos).filter((c) => m.doors[cellKey(c.x, c.y)]);
+}
+
+/* Every door of a square's room set to one state, as one patch. Opening them
+   goes through playDoor, door by door, so the fog behaves exactly as if the
+   party had opened each one: the rooms beyond come into view, and shutting
+   them backtracks the same way a hand on the door would. */
+export function workRoomDoors(map, pos, state) {
+  let m = readMap(map);
+  const doorsHere = roomDoors(m, pos);
+  if (!doorsHere.length) return null;
+  const patch = {};
+  for (const d of doorsHere) {
+    const p = playDoor(m, d, state);
+    if (!p || !p.doors) continue;
+    Object.assign(patch, p);
+    m = readMap({ ...m, ...p });
+  }
+  return Object.keys(patch).length ? patch : null;
 }
 
 /* ------------------------- the saved map library -------------------------
@@ -1284,7 +1331,7 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
   const h = int(rows, src.rows, MIN_GRID, MAX_GRID);
   const sw = src.cols, sh = src.rows;
 
-  const floor = {}, cover = {}, hazards = {}, doors = {}, markers = {}, ground = {}, obscuring = {};
+  const floor = {}, cover = {}, hazards = {}, doors = {}, markers = {}, ground = {}, obscuring = {}, light = {};
   for (let x = 0; x < w; x++) {
     // Which copy this column falls in, and whether that copy is flipped.
     const lx = (mirror && Math.floor(x / sw) % 2) ? sw - 1 - (x % sw) : x % sw;
@@ -1304,6 +1351,8 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
       if (src.ground[from]) ground[to] = src.ground[from];
       // Foliage and smoke belong to the terrain, and repeat with it.
       if (src.obscuring[from]) obscuring[to] = src.obscuring[from];
+      // And so does the light it is lit by.
+      if (src.light[from]) light[to] = src.light[from];
     }
   }
 
@@ -1318,18 +1367,21 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
   const viewpoint = src.viewpoint && inside(cellKey(src.viewpoint.x, src.viewpoint.y))
     ? src.viewpoint : null;
   const start = src.start && inside(cellKey(src.start.x, src.start.y)) ? src.start : null;
+  // A trigger is one trap the DM set, like a contact: kept where it is, not
+  // copied into every repeat of the map.
+  const triggers = src.triggers.map((t) => ({ ...t, cells: t.cells.filter(inside) }));
 
   return {
     ...src,
     cols: w, rows: h,
-    floor, cover, hazards, doors, markers, ground, obscuring,
-    explored, contacts, viewpoint, start
+    floor, cover, hazards, doors, markers, ground, obscuring, light,
+    explored, contacts, viewpoint, start, triggers
   };
 }
 
 /* The layers a GM paints (deck, terrain, cover, hazards, foliage, doors,
    markers, contacts) — the "created map", as opposed to the grid it sits in. */
-const PAINT_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'doors', 'markers', 'contacts'];
+const PAINT_LAYERS = ['floor', 'ground', 'cover', 'hazards', 'obscuring', 'doors', 'markers', 'contacts', 'light'];
 
 /* The smallest box holding everything painted, or null for an empty deck. */
 export function paintBounds(map) {
@@ -1425,9 +1477,15 @@ function turnContent(m, t) {
     }),
     hazards: move(m.hazards),
     obscuring: move(m.obscuring), ground: move(m.ground), explored: move(m.explored),
+    light: move(m.light),
     doors: move(m.doors, (d) => ({ ...d })),
     markers: move(m.markers, (v) => ({ ...v })),
     contacts: move(m.contacts, (c) => ({ ...c })),
+    // A trigger's squares turn with the map they are on.
+    triggers: m.triggers.map((tr) => ({
+      ...tr,
+      cells: tr.cells.map(parseKey).filter(Boolean).map((p) => at(p.x, p.y)).filter(inGrid).map((q) => cellKey(q.x, q.y))
+    })),
     viewpoint: vp && inGrid(vp) ? vp : null,
     start: st && inGrid(st) ? st : null
   };

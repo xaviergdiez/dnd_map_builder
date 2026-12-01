@@ -25,6 +25,11 @@ export default function App() {
   const [grounds, setGrounds] = useState(() => readThemeLibrary(load('grounds', [])));
   const [popped, setPopped] = useState(false);
   const [notice, setNotice] = useState('');
+  /* What the trigger zones last set off, kept here rather than in the map so
+     it shows on the DM's screen: beside the map, or in this window while the
+     map is out on the projector, and never on the table's copy. */
+  const [sprung, setSprung] = useState([]);
+  const onTriggers = useCallback((fired) => setSprung(fired), []);
 
   /* The draft is written once it has been still for a moment, not on every
      square of a drag: packing a big map is the slowest thing the app does. */
@@ -102,8 +107,18 @@ export default function App() {
     decks: maps,
     onSaveDeck: saveMap,
     onLoadDeck: loadMap,
-    onDeleteDeck: deleteMap
-  }), [draft, draftKey, grounds, saveGround, maps, saveMap, loadMap, deleteMap]);
+    onDeleteDeck: deleteMap,
+    onTriggers
+  }), [draft, draftKey, grounds, saveGround, maps, saveMap, loadMap, deleteMap, onTriggers]);
+
+  const sprungNote = sprung.length > 0 && (
+    <div className="bm-sprung" role="status">
+      {sprung.map((f) => (
+        <p key={f.id}><strong>{f.name || 'A trigger'} went off.</strong>{f.note ? ' ' + f.note : ''}</p>
+      ))}
+      <button type="button" className="bm-btn ghost" onClick={() => setSprung([])}>Dismiss</button>
+    </div>
+  );
 
   return (
     <div className="app">
@@ -118,6 +133,7 @@ export default function App() {
         </header>
 
         {notice ? <div className="bm-warn" role="alert">{notice}</div> : null}
+        {sprungNote}
 
         <main className="app__card">
           {popped ? (

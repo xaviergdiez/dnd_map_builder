@@ -62,6 +62,29 @@ the door under the pointer to open, closed or jammed, and starts the overlay
 works with the toolbars hidden for the projector. A click with the Fog, Hazard
 or Marker tool lifts whatever is on the square.
 
+## Trigger zones
+
+The **Trigger zones** tool (on both tabs) paints squares that do something when
+the party gets there: a pit, a glyph of warding, an alarm, the room where the
+ambush waits. On **Build**, paint a zone and fill it in, by hand or from a
+ready-made trap (hidden pit, alarm, glyph of warding, poison gas room, ambush,
+darkness, portcullis, collapsing roof, fire jets). A zone goes off **when the
+party steps in** (the square you reveal as where they stand) or **when the party
+first sees it**, and can:
+
+- lift the fog off its room, and bring out the contacts waiting in it
+- slam its room's doors, lock them, or open them
+- change its room's light (darkness falls, and the room is drawn dark)
+- set a hazard on its own squares, or fill its room with fog or smoke
+- make a noise, which pings what is hidden within earshot
+- show you a note: what happened and what to roll
+
+Zones are drawn on your screen only, never on the projected window, and the
+note appears on your screen too. On **Play**, click a zone (or right-click it)
+to spring it by hand. Starting play from the starting room arms every trap again.
+The DCs follow the DMG's trap guidance for levels 1 to 4; anything that is the
+table's own number says **House**.
+
 ## What the overlay knows
 
 | Picks | Draws |
@@ -95,6 +118,8 @@ table can edit.
 src/rules.js         the 5e rules: range bands, cover, what an overlay is
 src/battlemap.js     the map: themes, tiles, doors, cover, geometry, templates
 src/mapgen.js        dungeon, catacomb and cavern generator (seeded)
+src/triggers.js      trigger zones: the record and the ready-made traps
+src/triggerfire.js   springing a trigger: what changes on the map
 src/terrain.js       procedural ground from a sentence ("a swamp with a river")
 src/BattleMap.jsx    the canvas and the controls
 src/data/*.json      weapons and spells, written by scripts/build-rules.mjs
