@@ -18,7 +18,9 @@ import {
   edgeNear, hasWall, setWall, clearWallsAround, WALL_EAST, doorEdge
 } from './battlemap.js';
 import { PENS, MARKS, LAYOUTS, PASSAGE_KINDS, readStroke, simplify, distanceToStroke, newStrokeId } from './sketchplan.js';
-import { planFromStrokes, describePlan } from './sketchread.js';
+import { planFromStrokes, describePlan, placePicture, moveStrokes, strokesFromReading } from './sketchread.js';
+import { SKETCH_SOURCES, MAX_READ_NOTE } from '../lib/sketchprompt.js';
+import { pictureForSketch, readSketchPicture } from './sketchpicture.js';
 import { deckFromPlan } from './plandeck.js';
 import { STOCK_EXAMPLES, stockExample, readExample, exampleFromMap, deckFromExample } from './wfc.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
@@ -587,6 +589,14 @@ export default function BattleMap({
   const [sketchMsg, setSketchMsg] = useState('');
   const strokeRef = useRef(null);
   const [strokeTick, setStrokeTick] = useState(0);
+  /* A picture under the sketch: to trace, or to have read into strokes. Only
+     while the tool is in hand, and never kept with the map: what is traced or
+     read from it is. */
+  const [sketchPic, setSketchPic] = useState(null);
+  const [sketchPicSource, setSketchPicSource] = useState('sketch');
+  const [sketchPicNote, setSketchPicNote] = useState('');
+  const [sketchPicBusy, setSketchPicBusy] = useState(false);
+  const sketchFileRef = useRef(null);
   const sketch = m.sketch || { strokes: [], plan: null, layout: 'dungeon', fill: false, seed: '', notes: [], example: null, ground: '' };
   // What the strokes say, read again whenever they change (sketchread.js).
   const sketchPlan = useMemo(() => sketch.plan || planFromStrokes(sketch.strokes, { cols: m.cols, rows: m.rows, floor: m.floor }),
@@ -2251,6 +2261,12 @@ export default function BattleMap({
     //      bar), then the strokes themselves over it, then the one being drawn.
     if (mode === 'sketch' && !projecting) {
       ctx.save();
+      if (sketchPic && sketchPic.show) {
+        const { x, y, across } = sketchPic.place;
+        ctx.globalAlpha = 0.55;
+        ctx.drawImage(sketchPic.img, x * px, y * px, across * px, (across / sketchPic.aspect) * px);
+        ctx.globalAlpha = 1;
+      }
       const fs = Math.max(10, Math.floor(px * 0.36));
       ctx.font = `600 ${fs}px ui-monospace, Menlo, monospace`;
       ctx.textAlign = 'left'; ctx.textBaseline = 'top';
@@ -2559,7 +2575,7 @@ export default function BattleMap({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, ov, projecting,
       measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick,
-      tokenTick, noiseKind, zoom, showOptions, startCells, trigId, tab, hoverEdge, strokeTick, sketchPlan]);
+      tokenTick, noiseKind, zoom, showOptions, startCells, trigId, tab, hoverEdge, strokeTick, sketchPlan, sketchPic]);
 
   // Scrolling and resizing the stage move the window over the deck.
   useEffect(() => {
@@ -2953,6 +2969,59 @@ export default function BattleMap({
     setSketchMsg(`Added ${d.rooms} room${d.rooms === 1 ? '' : 's'} and ${nl} passage${nl === 1 ? '' : 's'} to the map (seed ${seed}); `
       + 'everything already on it is kept. Clear the sketch to draw what comes next.'
       + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
+  };
+
+  /* A picture under the sketch: laid to fill the grid, to trace for nothing,
+     or read into strokes that take the place of the sketch, for the DM to
+     check and correct with the pens. Moving it moves the sketch with it, so
+     what was traced or read stays on what it came from. */
+  const chooseSketchPicture = async (file) => {
+    if (!file) return;
+    try {
+      const pic = await pictureForSketch(file);
+      setSketchPic({ ...pic, place: placePicture(pic.aspect, { cols: m.cols, rows: m.rows }), show: true });
+      setSketchMsg('The picture is under the sketch. Trace it with the pens, or have it read.');
+    } catch (e) {
+      setSketchMsg(e.message || 'That picture would not open.');
+    }
+  };
+  const readSketchPic = async () => {
+    if (!sketchPic || sketchPicBusy) return;
+    setSketchPicBusy(true);
+    setSketchMsg('Reading the picture\u2026 about ten seconds.');
+    try {
+      const reading = await readSketchPicture({ data: sketchPic.data, source: sketchPicSource, note: sketchPicNote });
+      if (!reading.rooms.length) {
+        setSketchMsg(`No rooms could be read from it.${reading.unclear.length ? ' ' + reading.unclear.join(' ') : ''}`);
+        return;
+      }
+      if (sketch.strokes.length && !await confirmInMap({
+        title: 'Replace the sketch?',
+        body: 'What was read from the picture takes the place of the strokes drawn here. Undo brings them back.',
+        yes: 'Replace it'
+      })) { setSketchMsg(''); return; }
+      const place = placePicture(sketchPic.aspect, { cols: m.cols, rows: m.rows }, reading);
+      const got = strokesFromReading(reading, place, sketchPic.aspect);
+      setSketchPic((pc) => pc && { ...pc, place, show: true });
+      setSketch({ ...sketch, strokes: got.strokes.map(readStroke).filter(Boolean), plan: null, notes: got.notes });
+      const nr = reading.rooms.length, nl = reading.links.length;
+      setSketchMsg(`Read ${nr} room${nr === 1 ? '' : 's'} and ${nl} way${nl === 1 ? '' : 's'} between them`
+        + `${reading.title ? ` from \u201c${reading.title}\u201d` : ''}. Check them against the picture, fix anything with the`
+        + ' pens, then Generate from sketch.');
+    } catch (e) {
+      setSketchMsg(e.message || 'The picture could not be read.');
+    } finally {
+      setSketchPicBusy(false);
+    }
+  };
+  const placeSketchPic = (field, value) => {
+    if (!sketchPic) return;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return;
+    const from = sketchPic.place;
+    const to = { ...from, [field]: field === 'across' ? Math.min(MAX_GRID * 2, Math.max(2, n)) : Math.max(-MAX_GRID, Math.min(MAX_GRID, n)) };
+    setSketchPic({ ...sketchPic, place: to });
+    if (sketch.strokes.length) setSketch({ ...sketch, strokes: moveStrokes(sketch.strokes, from, to) });
   };
 
   /* Growing the map from an example (wfc.js): the example is kept on the
@@ -4482,6 +4551,57 @@ export default function BattleMap({
               onClick={() => { setSketch({ ...sketch, strokes: [], plan: null, notes: [] }); setSketchMsg('Sketch cleared. Undo brings it back.'); }}>Clear the sketch</button>
           </div>
           {sketchMsg && <p className="bm-hint" role="status">{sketchMsg}</p>}
+
+          <details className="bm-more" open={Boolean(sketchPic)}>
+            <summary>From a picture <span className="bm-hint">a photographed plan, or a map to copy</span></summary>
+            <p className="bm-hint">
+              A photograph of a plan drawn on paper, or a map from a book or a game: it lies under the sketch to trace with
+              the pens, or it can be read into strokes for you to check and correct. The picture is not kept with the map;
+              what is traced or read from it is. Reading needs the server and its Gemini key, like generating a ground.
+            </p>
+            <div className="bm-bar">
+              <input ref={sketchFileRef} type="file" accept="image/*" hidden aria-label="A picture to sketch from"
+                onChange={(e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; chooseSketchPicture(f); }} />
+              <button type="button" className="bm-btn ghost" onClick={() => sketchFileRef.current && sketchFileRef.current.click()}>
+                {sketchPic ? 'Another picture\u2026' : 'Choose a picture\u2026'}
+              </button>
+              {sketchPic && (<>
+                <label className="bm-num"><input type="checkbox" checked={sketchPic.show}
+                  onChange={(e) => setSketchPic({ ...sketchPic, show: e.target.checked })} /><span>Show it</span></label>
+                <button type="button" className="bm-btn ghost" onClick={() => setSketchPic(null)}>Put it away</button>
+              </>)}
+            </div>
+            {sketchPic && (<>
+              <div className="bm-bar">
+                <label className="bm-num"><span>It is</span>
+                  <select value={sketchPicSource} aria-label="What the picture is" onChange={(e) => setSketchPicSource(e.target.value)}>
+                    {SKETCH_SOURCES.map((sc) => <option key={sc.id} value={sc.id} title={sc.note}>{sc.name}</option>)}
+                  </select>
+                </label>
+                <input type="text" className="bm-field" style={{ flex: '1 1 200px', marginBottom: 0 }} value={sketchPicNote} maxLength={MAX_READ_NOTE}
+                  aria-label="What it is" placeholder={'What it is, if it helps: the crypt under the chapel\u2026'}
+                  onChange={(e) => setSketchPicNote(e.target.value)} />
+              </div>
+              <div className="bm-bar">
+                <button type="button" className="bm-btn" disabled={sketchPicBusy} onClick={readSketchPic}>
+                  {sketchPicBusy ? 'Reading\u2026' : 'Read it'}
+                </button>
+                <span className="bm-hint">Rooms, the ways between them, starts, objectives, locks, hazards, treasure and traps.</span>
+              </div>
+              <div className="bm-bar" role="group" aria-label="Where the picture lies">
+                <label className="bm-num"><span>Squares across</span>
+                  <input type="number" step="1" style={{ width: 70 }} aria-label="Picture squares across"
+                    value={Math.round(sketchPic.place.across * 10) / 10} onChange={(e) => placeSketchPic('across', e.target.value)} /></label>
+                <label className="bm-num"><span>Left</span>
+                  <input type="number" step="1" style={{ width: 60 }} aria-label="Picture left"
+                    value={Math.round(sketchPic.place.x * 10) / 10} onChange={(e) => placeSketchPic('x', e.target.value)} /></label>
+                <label className="bm-num"><span>Top</span>
+                  <input type="number" step="1" style={{ width: 60 }} aria-label="Picture top"
+                    value={Math.round(sketchPic.place.y * 10) / 10} onChange={(e) => placeSketchPic('y', e.target.value)} /></label>
+                <span className="bm-hint">The sketch moves with it.</span>
+              </div>
+            </>)}
+          </details>
 
           <details className="bm-more" open={Boolean(sketch.example)}>
             <summary>Grow from an example <span className="bm-hint">a warren or a ruin, grown from a few painted rooms</span></summary>
