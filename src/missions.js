@@ -31,6 +31,81 @@ export const QUEST_TYPES = [
   { id: 'escape', name: 'Find the way out' }
 ];
 export const questTypeById = (id) => QUEST_TYPES.find((q) => q.id === id) || null;
+// A quest on the map is one of the four, or one the DM wrote.
+const knownType = (id) => Boolean(id) && (id === 'custom' || Boolean(questTypeById(id)));
+
+/* CUSTOM QUESTS: the DM's own, written once and kept in the browser to lay
+   on any generated map. Their words (title, what to read out, their note,
+   the goals) and where the objective goes:
+
+     deepest   the room farthest from the start
+     far       a far room, short of the deepest
+     spread    `count` of them, as far from each other as the map allows
+     none      nowhere: the briefing only, and the party starts in a room
+
+   with the objective's marker and label, an optional guard (a contact in
+   the last objective's room) and an optional trap note on that room. */
+export const CUSTOM_PLACES = [
+  { id: 'deepest', name: 'In the deepest room' },
+  { id: 'far', name: 'In a far room' },
+  { id: 'spread', name: 'Several, spread out' },
+  { id: 'none', name: 'Nowhere: text only' }
+];
+export const MAX_CUSTOM_QUESTS = 30;
+export const CUSTOM_MARKERS = ['objective', 'treasure', 'trap'];
+
+let cseq = 0;
+export const newCustomQuestId = () => 'cq' + Date.now().toString(36) + (cseq++).toString(36);
+
+export function readCustomQuest(v) {
+  if (!v || typeof v !== 'object') return null;
+  const str = (x, n) => String(x == null ? '' : x).slice(0, n);
+  const title = str(v.title, 60).trim();
+  if (!title) return null;
+  const goals = (Array.isArray(v.goals) ? v.goals : String(v.goals || '').split('\n'))
+    .map((g) => String(typeof g === 'object' && g ? g.label : g).trim()).filter(Boolean).slice(0, 8).map((g) => g.slice(0, 80));
+  const count = Math.round(Number(v.count));
+  return {
+    id: typeof v.id === 'string' && /^cq[a-z0-9]{2,30}$/.test(v.id) ? v.id : newCustomQuestId(),
+    title,
+    brief: str(v.brief, 400),
+    gm: str(v.gm, 600),
+    goals,
+    place: CUSTOM_PLACES.some((p) => p.id === v.place) ? v.place : 'deepest',
+    count: Number.isFinite(count) ? Math.max(RELICS_MIN, Math.min(RELICS_MAX, count)) : RELICS_DEFAULT,
+    marker: CUSTOM_MARKERS.includes(v.marker) ? v.marker : CUSTOM_MARKERS[0],
+    label: str(v.label, 30).trim(),
+    guard: str(v.guard, 60).trim(),
+    trap: str(v.trap, 600).trim(),
+    when: v.when === 'entered' ? 'entered' : 'seen'
+  };
+}
+
+// The saved list: readable entries, one per id, newest kept last.
+export function readCustomQuests(list) {
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(list) ? list : []) {
+    const q = readCustomQuest(raw);
+    if (!q || seen.has(q.id)) continue;
+    seen.add(q.id); out.push(q);
+  }
+  return out.slice(-MAX_CUSTOM_QUESTS);
+}
+
+// One saved over the one with its id, or added.
+export function saveCustomQuest(list, q) {
+  const r = readCustomQuest(q);
+  if (!r) return readCustomQuests(list);
+  const cur = readCustomQuests(list);
+  return cur.some((x) => x.id === r.id) ? cur.map((x) => (x.id === r.id ? r : x)) : readCustomQuests([...cur, r]);
+}
+export const dropCustomQuest = (list, id) => readCustomQuests(list).filter((x) => x.id !== id);
+
+// A blank to start writing from.
+export const blankCustomQuest = () => readCustomQuest({
+  title: 'My quest', brief: '', gm: '', goals: [], place: 'deepest', label: 'The objective'
+});
 
 export const RELICS_MIN = 2;
 export const RELICS_MAX = 5;
@@ -152,12 +227,14 @@ const trigger = (rng, name, cells, patch) => ({
      contacts  { 'x,y': { name, state } }
      triggers  trigger zones, as triggers.js reads them
      quest     the DM's record: title, brief (for the players), gm, goals */
-export function placeQuest(gen, { type, seed = '', relics = RELICS_DEFAULT } = {}) {
-  if (!questTypeById(type) || !type) return null;
+export function placeQuest(gen, { type, seed = '', relics = RELICS_DEFAULT, custom = null } = {}) {
+  if (!knownType(type)) return null;
+  const own = type === 'custom' ? readCustomQuest(custom) : null;
+  if (type === 'custom' && !own) return null;
   const floor = (gen && gen.floor) || {};
   const rooms = questRooms(gen);
   if (rooms.length < 3) return null;
-  const rng = rngFrom(`${seed}:${type}`);
+  const rng = rngFrom(`${seed}:${type}${own ? ':' + own.title : ''}`);
   const { start, deep, dist, live } = ends(rooms, floor, rng);
   if (start === deep || live.length < 3) return null;
 
@@ -239,6 +316,34 @@ export function placeQuest(gen, { type, seed = '', relics = RELICS_DEFAULT } = {
       gm: 'The captive is an Objective marker under two jailers. The starting room is armed again: it sounds the alarm when they come back. Spring it by hand if the captive is not with them.',
       goals: ['Find the captive', 'Free them', 'Bring them back to the start alive']
     };
+  } else if (own) {
+    // The DM's own quest: their words, and the objective where they said.
+    const farRoom = () => {
+      const far = live.filter((r) => r !== start).sort((a, b) => dist[b.mid] - dist[a.mid]);
+      return far[Math.min(1, far.length - 1)] || deep;
+    };
+    const where = own.place === 'spread' ? spread(live, start, floor, own.count)
+      : own.place === 'far' ? [farRoom()]
+        : own.place === 'deepest' ? [deep] : [];
+    const label = own.label || own.title;
+    where.forEach((r, i) => {
+      markers[free(r)] = { type: own.marker, label: where.length > 1 ? `${label} ${i + 1} of ${where.length}`.slice(0, 40) : label.slice(0, 40) };
+    });
+    const last = where[where.length - 1];
+    if (last && own.guard) contacts[free(last)] = { name: own.guard, state: 'hidden' };
+    if (last && own.trap) {
+      triggers.push(trigger(rng, label.slice(0, 40), last.cells, {
+        when: own.when, reveal: own.when === 'seen', contacts: Boolean(own.guard), note: own.trap
+      }));
+    }
+    quest = {
+      title: own.title,
+      brief: own.brief,
+      gm: own.gm,
+      goals: own.goals.length ? own.goals
+        : where.length > 1 ? [...where.map((_, i) => `${label} ${i + 1}`), 'Back to the start']
+          : where.length ? [`Reach ${label}`] : ['Done']
+    };
   } else {
     markers[free(start)] = { type: 'trap', label: 'The way in (collapsed)' };
     markers[free(deep)] = { type: 'objective', label: 'The way out' };
@@ -275,7 +380,7 @@ export function placeQuest(gen, { type, seed = '', relics = RELICS_DEFAULT } = {
 
 /* The quest kept on the map. */
 export function readQuest(v) {
-  if (!v || typeof v !== 'object' || !questTypeById(v.type) || !v.type) return null;
+  if (!v || typeof v !== 'object' || !knownType(v.type)) return null;
   const str = (x, n) => String(x == null ? '' : x).slice(0, n);
   const goals = (Array.isArray(v.goals) ? v.goals : [])
     .map((g) => (typeof g === 'string' ? { label: g, done: false } : g))
@@ -284,7 +389,7 @@ export function readQuest(v) {
     .map((g) => ({ label: str(g.label, 80), done: Boolean(g.done) }));
   return {
     type: v.type,
-    title: str(v.title, 60) || questTypeById(v.type).name,
+    title: str(v.title, 60) || (questTypeById(v.type) || { name: 'Quest' }).name,
     brief: str(v.brief, 400),
     gm: str(v.gm, 600),
     goals
