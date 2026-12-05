@@ -88,7 +88,24 @@ export function fireTrigger(map, t) {
 }
 
 // What the caller is told of a trigger that went off.
-const told = (t) => ({ id: t.id, name: t.name, note: t.note });
+const told = (t) => ({
+  id: t.id, name: t.name, note: t.note,
+  // An event card asks: the scene and the choices, and the squares a choice
+  // lands on.
+  ...(t.choices && t.choices.length ? { scene: t.scene, choices: t.choices, cells: t.cells } : {})
+});
+
+/* The party's answer to an event card: the choice's effects on the trigger's
+   room, as the map after them. The trigger itself is not spent again. */
+export function chooseEvent(map, fired, i) {
+  const c = fired && fired.choices && fired.choices[i];
+  if (!c) return { map: readMap(map), told: null };
+  const m = fireTrigger(map, { ...c, id: fired.id, cells: fired.cells || [], once: false });
+  return {
+    map: m,
+    told: { id: `${fired.id}-${i}`, name: `${fired.name || 'Event'}: ${c.label}`, note: c.outcome, chosen: true }
+  };
+}
 
 export function springTriggers(prevMap, nextMap) {
   const next = readMap(nextMap);

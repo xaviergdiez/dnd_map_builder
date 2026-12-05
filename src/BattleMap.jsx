@@ -27,7 +27,7 @@ import { STOCK_EXAMPLES, stockExample, readExample, exampleFromMap, deckFromExam
 import { NOISE, noiseById, noisePing } from './awareness.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, TRIGGER_PRESETS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger,
-  rearmAll, anyArmed, applyTriggerPreset
+  rearmAll, anyArmed, applyTriggerPreset, EVENT_PRESETS, applyEventPreset, MAX_CHOICES
 } from './triggers.js';
 import { springTriggers, springNow } from './triggerfire.js';
 import { load, save } from './store.js';
@@ -36,6 +36,8 @@ import { WEAPONS, SPELLS, MONSTERS, entryFor, weaponKey, spellKey, spellLabel, m
 import { shrinkToDataUrl, prepareTexture } from './imageshrink.js';
 import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop.js';
 import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById } from './mapgen.js';
+import { QUEST_TYPES, placeQuest, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT } from './missions.js';
+import { moraleDue, moraleSave, markMorale, moraleLine, moraleReasonById, HURT, MORALE_DC } from './morale.js';
 import {
   spriteRole, spriteTurn, SHEET_FOR_THEME, SPRITE_SLOTS, cellRect, keyBlack
 } from './spritesheet.js';
@@ -713,6 +715,11 @@ export default function BattleMap({
   const [noiseKind, setNoiseKind] = useState('melee');
   // What the next contact is called: typed, because the DM knows what they hid.
   const [contactName, setContactName] = useState('Goblin');
+  // Morale (morale.js): the Wisdom save modifier and odds for the next save,
+  // and what the last one came to.
+  const [moraleWis, setMoraleWis] = useState(0);
+  const [moraleDis, setMoraleDis] = useState(false);
+  const [moraleMsg, setMoraleMsg] = useState('');
   const [senseFt, setSenseFt] = useState(SENSE_RANGE_FT);
   const [genOpen, setGenOpen] = useState(false);
   const [genDescribe, setGenDescribe] = useState('');
@@ -780,6 +787,9 @@ export default function BattleMap({
   // only record of the deck.
   const [deckOpen, setDeckOpen] = useState(false);
   const [genStyle, setGenStyle] = useState(DECK_STYLES[0].id);
+  // A quest laid on a freshly generated map (missions.js).
+  const [genQuest, setGenQuest] = useState('');
+  const [genRelics, setGenRelics] = useState(RELICS_DEFAULT);
   const [genSeed, setGenSeed] = useState('');
   // Held as text, not numbers: a half-typed "1" on the way to "120" must not
   // be read as a grid of one and clamp the box out from under the typing.
@@ -3204,6 +3214,9 @@ export default function BattleMap({
     })) return;
     const out = generateDeck({ cols: m.cols, rows: m.rows, style: genStyle, seed });
     setGenSeed(out.seed);
+    // A quest, if one was asked for: what to reach and where, on the rooms
+    // this layout just made. A map too small to hide anything in gets none.
+    const q = genQuest ? placeQuest(out, { type: genQuest, seed: out.seed, relics: genRelics }) : null;
     patch({
       floor: out.floor,
       doors: out.doors,
@@ -3211,9 +3224,16 @@ export default function BattleMap({
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
       cover: {}, hazards: {}, markers: {}, contacts: {},
-      explored: {}, viewpoint: null, light: {}, triggers: [], walls: {},
+      explored: {}, viewpoint: null, light: {}, triggers: [], walls: {}, quest: null,
+      ...(q ? { markers: q.markers, contacts: q.contacts, triggers: q.triggers, start: q.start, quest: q.quest } : {}),
       ...(genStyle === 'caves' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
+    const n = (k, w) => `${k} ${w}${k === 1 ? '' : 's'}`;
+    setDeckMsg(genQuest && !q
+      ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
+      : q ? `${q.quest.title}: the starting room, ${n(Object.keys(q.markers).length, 'marker')}, `
+        + `${n(Object.keys(q.contacts).length, 'contact')} and ${n(q.triggers.length, 'trigger')} are laid. The briefing is in the Quest card.`
+        : '');
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
   };
@@ -4089,6 +4109,27 @@ export default function BattleMap({
               Generate map
             </button>
           </div>
+          <div className="bm-bar">
+            <label className="bm-num" title="Something to go in for: placed on the rooms the layout makes, with the starting room, markers, contacts and triggers to match.">
+              <span>Quest</span>
+              <select value={genQuest} aria-label="Quest" onChange={(e) => setGenQuest(e.target.value)}>
+                {QUEST_TYPES.map((qt) => <option key={qt.id} value={qt.id}>{qt.name}</option>)}
+              </select>
+            </label>
+            {genQuest === 'relics' && (
+              <label className="bm-num"><span>Relics</span>
+                <input type="number" min={RELICS_MIN} max={RELICS_MAX} value={genRelics} aria-label="How many relics"
+                  onChange={(e) => setGenRelics(e.target.value)} />
+              </label>
+            )}
+            {genQuest && (
+              <span className="bm-hint">
+                {Object.keys(m.floor).length > 0 && buildAround
+                  ? 'A quest needs a new layout: untick Build around to lay one.'
+                  : 'Laid on the new layout: what to reach, where, and what guards it.'}
+              </span>
+            )}
+          </div>
 
           {/* Growing a built deck, rather than laying out a new one. Here
               because "make it bigger" and "make me one" are the same
@@ -4582,6 +4623,66 @@ export default function BattleMap({
             Click to place it; click a contact again to cycle unknown → pinged → seen. The
             models still do the fighting.
           </span>
+          {(() => {
+            /* MORALE (the 2014 DMG's optional rule): the DM marks who is
+               bloodied or down, and the saves that follow are asked for. */
+            const fight = Object.entries(m.contacts).filter(([, c]) => c.state !== 'hidden');
+            if (!fight.length) return null;
+            const due = moraleDue(m.contacts);
+            const setC = (k, p) => patch({ contacts: { ...m.contacts, [k]: { ...m.contacts[k], ...p } } });
+            const d20 = () => 1 + Math.floor(Math.random() * 20);
+            const roll = (dd) => {
+              const sv = moraleSave({ wis: moraleWis, rolls: [d20(), d20()], disadvantage: moraleDis });
+              patch({ contacts: markMorale(m.contacts, { reason: dd.reason, keys: dd.keys, holds: sv.holds }) });
+              setMoraleMsg(moraleLine(dd.name, sv, moraleReasonById(dd.reason).side));
+            };
+            return (
+              <div className="bm-morale" role="region" aria-label="Morale">
+                <h4>Morale</h4>
+                <ul className="bm-morale__list">
+                  {fight.map(([k, c]) => (
+                    <li key={k}>
+                      <span className="bm-morale__name">{c.name}{c.fleeing ? ' \u00b7 fleeing' : ''}</span>
+                      <select value={c.hurt || ''} aria-label={`How hurt is the ${c.name} at ${k}`}
+                        onChange={(e) => setC(k, { hurt: e.target.value })}>
+                        {HURT.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+                      </select>
+                      <label className="bm-num"><input type="checkbox" checked={Boolean(c.leader)}
+                        onChange={(e) => setC(k, { leader: e.target.checked })} /><span>Leader</span></label>
+                      <label className="bm-num"><input type="checkbox" checked={Boolean(c.fearless)}
+                        onChange={(e) => setC(k, { fearless: e.target.checked })} /><span>Never flees</span></label>
+                      {c.fleeing && (
+                        <button type="button" className="bm-btn ghost" onClick={() => setC(k, { fleeing: false })}>Rallies</button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                {due.length > 0 && (<>
+                  <div className="bm-bar">
+                    <label className="bm-num"><span>Wis save</span>
+                      <input type="number" min={-5} max={15} value={moraleWis} aria-label="Wisdom save modifier"
+                        onChange={(e) => setMoraleWis(e.target.value)} />
+                    </label>
+                    <label className="bm-num" title="The party is overwhelmingly stronger"><input type="checkbox" checked={moraleDis}
+                      onChange={(e) => setMoraleDis(e.target.checked)} /><span>Overwhelmed (disadvantage)</span></label>
+                  </div>
+                  <ul className="bm-morale__due">
+                    {due.map((dd) => (
+                      <li key={dd.reason + dd.keys.join('|')}>
+                        <span><strong>{dd.name}</strong>: {moraleReasonById(dd.reason).note}</span>
+                        <button type="button" className="bm-btn" onClick={() => roll(dd)}>Roll DC {MORALE_DC} Wisdom</button>
+                      </li>
+                    ))}
+                  </ul>
+                </>)}
+                {moraleMsg ? <p className="bm-hint" role="status">{moraleMsg}</p> : null}
+                <span className="bm-hint">
+                  Mark a creature Bloodied at half its hit points or Down when it falls; its save is asked for here.
+                  A side-wide save uses the leader&apos;s Wisdom, or the best left if the leader is gone.
+                </span>
+              </div>
+            );
+          })()}
         </>)}
 
         {mode === 'start' && (<>
@@ -5008,6 +5109,70 @@ export default function BattleMap({
                 </label>
                 <span className="bm-hint">Sets what it does and the roll to call; its squares stay.</span>
               </div>
+              <div className="bm-bar">
+                <label className="bm-num"><span>Event card</span>
+                  <select value="" aria-label="Make this trigger an event card"
+                    onChange={(e) => { if (e.target.value) patch({ triggers: m.triggers.map((t) => (t.id === cur.id ? applyEventPreset(t, e.target.value) : t)) }); }}>
+                    <option value="">{'\u2014 make it ask \u2014'}</option>
+                    {EVENT_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+                {cur.choices.length === 0 && (
+                  <button type="button" className="bm-btn ghost"
+                    onClick={() => set({ choices: [{ label: 'Choice 1' }, { label: 'Choice 2' }] })}>Write my own</button>
+                )}
+                <span className="bm-hint">A scene to read out and two or three choices; the party picks, you press it.</span>
+              </div>
+              {cur.choices.length > 0 && (() => {
+                // One effect a choice, in the editor: the presets may carry two,
+                // and picking here replaces them with the one picked.
+                const DOES = [
+                  ['', 'Nothing: narrate it', {}],
+                  ['reveal', 'Lift the fog off the room', { reveal: true }],
+                  ['contacts', 'Bring out what waits', { contacts: true }],
+                  ['open', 'Open its doors', { doors: 'open' }],
+                  ['jammed', 'Lock its doors', { doors: 'jammed' }],
+                  ['dark', 'Darkness falls', { light: 'dark' }],
+                  ['bright', 'Light floods in', { light: 'bright' }],
+                  ['mist', 'A cloud fills the room', { obscure: 'medium' }],
+                  ['noise', 'A noise (pings what hears it)', { noise: 'melee' }],
+                  ['arcane', 'A magic glyph on its squares', { hazard: 'arcane' }]
+                ];
+                const doesOf = (c) => (c.reveal ? 'reveal' : c.contacts ? 'contacts' : c.doors === 'open' ? 'open'
+                  : c.doors ? 'jammed' : c.light === 'dark' ? 'dark' : c.light ? 'bright' : c.obscure ? 'mist'
+                  : c.noise ? 'noise' : c.hazard ? 'arcane' : '');
+                const setChoice = (i, p) => set({ choices: cur.choices.map((c, j) => (j === i ? { ...c, ...p } : c)) });
+                const blank = { reveal: false, contacts: false, doors: '', light: '', hazard: '', obscure: '', noise: '' };
+                return (<>
+                  <textarea className="bm-ta" rows={2} value={cur.scene} maxLength={500} aria-label="Scene to read out"
+                    placeholder="The scene, read out to the table when it goes off."
+                    onChange={(e) => set({ scene: e.target.value })} />
+                  {cur.choices.map((c, i) => (
+                    <div key={i} className="bm-bar">
+                      <input className="bm-field" style={{ width: 'auto', flex: 1, minWidth: 140 }} value={c.label} maxLength={60}
+                        aria-label={`Choice ${i + 1}`} onChange={(e) => setChoice(i, { label: e.target.value })} />
+                      <input className="bm-field" style={{ width: 'auto', flex: 3, minWidth: 200 }} value={c.outcome} maxLength={400}
+                        aria-label={`What choice ${i + 1} leads to`} placeholder="What happens, and what they roll"
+                        onChange={(e) => setChoice(i, { outcome: e.target.value })} />
+                      <select value={doesOf(c)} aria-label={`What choice ${i + 1} does to the room`}
+                        onChange={(e) => setChoice(i, { ...blank, ...(DOES.find((d) => d[0] === e.target.value) || DOES[0])[2] })}>
+                        {DOES.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+                      </select>
+                      {cur.choices.length > 2 && (
+                        <button type="button" className="bm-btn ghost" aria-label={`Take choice ${i + 1} off`}
+                          onClick={() => set({ choices: cur.choices.filter((_, j) => j !== i) })}>{'\u00d7'}</button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="bm-bar">
+                    {cur.choices.length < MAX_CHOICES && (
+                      <button type="button" className="bm-btn ghost"
+                        onClick={() => set({ choices: [...cur.choices, { label: `Choice ${cur.choices.length + 1}` }] })}>Add a choice</button>
+                    )}
+                    <button type="button" className="bm-btn ghost" onClick={() => set({ choices: [], scene: '' })}>No longer an event</button>
+                  </div>
+                </>);
+              })()}
               <div className="bm-bar">
                 <label className="bm-num"><input type="checkbox" checked={cur.reveal}
                   onChange={(e) => set({ reveal: e.target.checked })} /><span>Lift the fog off its room</span></label>
