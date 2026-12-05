@@ -86,6 +86,89 @@ export function applyTriggerPreset(t, presetId) {
   return readTrigger({ ...t, ...p.patch, name: p.name, id: t.id, cells: t.cells, armed: true });
 }
 
+/* EVENT CARDS: a trigger that asks the party something. Beside what it does
+   when it goes off, it carries a SCENE (read out to the table) and two or
+   three CHOICES. The DM takes the party's answer by pressing it; the choice's
+   outcome is told and its own effects (doors, contacts, light, a hazard, a
+   cloud, a noise, the fog) land on the trigger's room, the same way the
+   trigger's own do. A choice with no effect is the DM's to narrate.
+
+   The presets are this builder's own: small scenes for a dungeon, written to
+   be dropped anywhere. DCs follow the DMG's 10 easy / 15 medium / 20 hard. */
+export const MAX_CHOICES = 3;
+
+export const EVENT_PRESETS = [
+  { id: 'dying_adventurer', name: 'Dying adventurer',
+    scene: 'Slumped against the wall is an adventurer in a torn cloak, breathing in shallow gasps. "Water," they whisper. "Then I\u2019ll tell you what\u2019s ahead."',
+    choices: [
+      { label: 'Tend their wounds', outcome: 'DC 10 Wisdom (Medicine), or any healing. They live long enough to describe the next room and what waits there.', reveal: true },
+      { label: 'Search their pack', outcome: 'A potion of healing and 2d10 gp. They curse you with their last breath; the DM decides whether it sticks.' },
+      { label: 'Leave them', outcome: 'Their breathing stops behind you. Later, the party may meet whatever got them.' }
+    ] },
+  { id: 'sealed_sarcophagus', name: 'Sealed sarcophagus',
+    scene: 'A stone sarcophagus, its lid carved with a sleeping knight and a line of worn script. Something inside scrapes once against the stone.',
+    choices: [
+      { label: 'Force the lid', outcome: 'DC 15 Strength (Athletics). Inside: a magic weapon, and whatever was keeping it company.', noise: 'melee', contacts: true },
+      { label: 'Read the inscription', outcome: 'DC 13 Intelligence (Religion or History). Success: the right words, and it opens quietly. Failure: as if forced.' },
+      { label: 'Leave it sealed', outcome: 'The scraping stops when the party moves away. It starts again when they come back.' }
+    ] },
+  { id: 'goblin_parley', name: 'A rag on a stick',
+    scene: 'A goblin leans round the corner waving a grubby rag on a stick. "Not fight! Sell secret! Shiny for secret!"',
+    choices: [
+      { label: 'Pay it', outcome: '10 gp buys the truth: it points out the nearest trap and what is in the next room.', reveal: true },
+      { label: 'Threaten it', outcome: 'DC 12 Charisma (Intimidation). Success: the secret for free. Failure: it runs off shrieking.', noise: 'shout' },
+      { label: 'Attack', outcome: 'It was never alone. Roll initiative.', noise: 'melee', contacts: true }
+    ] },
+  { id: 'whispering_idol', name: 'Whispering idol',
+    scene: 'A small idol of black stone sits in a niche, warm to the touch. In your head, a voice offers you a gift.',
+    choices: [
+      { label: 'Accept the gift', outcome: 'One boon of the DM\u2019s choosing, and one small price that comes due later. DC 15 Wisdom save to see the price first.' },
+      { label: 'Smash it', outcome: 'It shatters with a crack of thunder. The voice screams, and the room goes dark.', noise: 'thunder', light: 'dark' },
+      { label: 'Leave it', outcome: 'The voice keeps talking for a while. It knows their names now.' }
+    ] },
+  { id: 'strange_fountain', name: 'Strange fountain',
+    scene: 'A fountain of green-veined marble bubbles in the middle of the room. The water glows faintly and smells of nothing at all.',
+    choices: [
+      { label: 'Drink', outcome: 'Roll a d4. 1: poisoned for an hour. 2: regain 1d8 hit points. 3: nothing. 4: darkvision 60 ft for an hour.' },
+      { label: 'Toss in a coin', outcome: 'The water stills and shows the room beyond the next door, and whatever is in it.', reveal: true },
+      { label: 'Disturb the water', outcome: 'A cold mist rolls out over the floor. DC 12 Constitution save or 1d6 cold.', obscure: 'medium' }
+    ] }
+];
+export const eventPresetById = (id) => EVENT_PRESETS.find((p) => p.id === id) || null;
+
+// A trigger made over to an event card: its squares kept, armed again. It
+// goes off when the party steps in, and does nothing on its own but ask.
+export function applyEventPreset(t, presetId) {
+  const p = eventPresetById(presetId);
+  if (!p || !t) return t;
+  return readTrigger({
+    ...t, name: p.name, id: t.id, cells: t.cells, armed: true, once: true, when: 'entered',
+    reveal: false, contacts: false, doors: '', light: '', hazard: '', obscure: '', noise: '',
+    note: 'Read the scene out and let the party choose.', scene: p.scene, choices: p.choices
+  });
+}
+
+export function readChoice(v) {
+  if (!v || typeof v !== 'object') return null;
+  // A choice being retyped keeps its place: an emptied label reads 'Choice'.
+  const label = String(v.label == null ? '' : v.label).slice(0, 60) || 'Choice';
+  const word = (x) => (typeof x === 'string' && /^[a-z_]{1,24}$/.test(x) ? x : '');
+  return {
+    label,
+    outcome: String(v.outcome == null ? '' : v.outcome).slice(0, 400),
+    reveal: Boolean(v.reveal),
+    contacts: Boolean(v.contacts),
+    doors: TRIGGER_DOORS.some((d) => d.id === v.doors) ? v.doors : '',
+    light: word(v.light),
+    hazard: word(v.hazard),
+    obscure: word(v.obscure),
+    noise: word(v.noise)
+  };
+}
+
+// Whether a choice changes the map, or is the DM's to narrate.
+export const choiceActs = (c) => Boolean(c && (c.reveal || c.contacts || c.doors || c.light || c.hazard || c.obscure || c.noise));
+
 export const MAX_TRIGGERS = 40;
 export const MAX_TRIGGER_CELLS = 400;
 
@@ -115,7 +198,9 @@ export function readTrigger(v) {
     light: word(v.light),
     hazard: word(v.hazard),
     obscure: word(v.obscure),
-    noise: word(v.noise)
+    noise: word(v.noise),
+    scene: String(v.scene == null ? '' : v.scene).slice(0, 500),
+    choices: (Array.isArray(v.choices) ? v.choices : []).map(readChoice).filter(Boolean).slice(0, MAX_CHOICES)
   };
 }
 

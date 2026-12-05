@@ -5,6 +5,8 @@ import {
   readMap, packMap, readMapLibrary, packMapLibrary, readSavedMap, readThemeLibrary, readCustomTheme
 } from './battlemap.js';
 import { load, save } from './store.js';
+import { chooseEvent } from './triggerfire.js';
+import { tickGoal, questDone } from './missions.js';
 
 /* The whole app: one map, a library to keep them in, and a second window to
    project it from.
@@ -111,12 +113,62 @@ export default function App() {
     onTriggers
   }), [draft, draftKey, grounds, saveGround, maps, saveMap, loadMap, deleteMap, onTriggers]);
 
+  /* The party's answer to an event card: its effects land on the map, and
+     the card turns into what was chosen. */
+  const choose = (f, i) => {
+    const r = chooseEvent(draft, f, i);
+    if (!r.told) return;
+    setDraft(r.map);
+    setSprung((prev) => prev.map((x) => (x.id === f.id ? r.told : x)));
+  };
+
   const sprungNote = sprung.length > 0 && (
     <div className="bm-sprung" role="status">
-      {sprung.map((f) => (
-        <p key={f.id}><strong>{f.name || 'A trigger'} went off.</strong>{f.note ? ' ' + f.note : ''}</p>
-      ))}
+      {sprung.map((f) => (f.choices && f.choices.length ? (
+        <div key={f.id}>
+          <p><strong>{f.name || 'An event'}.</strong> Read this out:</p>
+          <p className="bm-scene">{f.scene}</p>
+          <div className="bm-choices" role="group" aria-label={`What does the party do? ${f.name || ''}`}>
+            {f.choices.map((c, i) => (
+              <button key={i} type="button" className="bm-btn" title={c.outcome} onClick={() => choose(f, i)}>{c.label}</button>
+            ))}
+          </div>
+        </div>
+      ) : (
+        <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen ? '.' : ' went off.'}</strong>{f.note ? ' ' + f.note : ''}</p>
+      )))}
       <button type="button" className="bm-btn ghost" onClick={() => setSprung([])}>Dismiss</button>
+    </div>
+  );
+
+  /* THE QUEST, for the DM (missions.js): the briefing to read out, their own
+     note, and the goals to tick off. Here, not on the map, so it stays on
+     the DM's screen while the map is out on the projector. */
+  const [questOpen, setQuestOpen] = useState(true);
+  const quest = draft.quest;
+  const questCard = quest && (
+    <div className="bm-quest" role="region" aria-label="Quest">
+      <div className="bm-sechead">
+        <h4>Quest: {quest.title}{questDone(quest) ? ' \u2713' : ''}</h4>
+        <span>
+          <button type="button" className="bm-btn ghost" onClick={() => setQuestOpen((o) => !o)}
+            aria-expanded={questOpen ? 'true' : 'false'}>{questOpen ? 'Hide' : 'Show'}</button>
+          <button type="button" className="bm-btn ghost" onClick={() => setDraft({ ...draft, quest: null })}
+            title="The markers, contacts and triggers it laid stay on the map">Drop</button>
+        </span>
+      </div>
+      {questOpen && (<>
+        <p className="bm-quest__brief"><strong>Read out:</strong> {quest.brief}</p>
+        <p className="bm-hint"><strong>For you:</strong> {quest.gm}</p>
+        <ul className="bm-quest__goals">
+          {quest.goals.map((g, i) => (
+            <li key={i}>
+              <label className="bm-num"><input type="checkbox" checked={g.done}
+                onChange={() => setDraft({ ...draft, quest: tickGoal(quest, i) })} /><span>{g.label}</span></label>
+            </li>
+          ))}
+        </ul>
+      </>)}
     </div>
   );
 
@@ -133,6 +185,7 @@ export default function App() {
         </header>
 
         {notice ? <div className="bm-warn" role="alert">{notice}</div> : null}
+        {questCard}
         {sprungNote}
 
         <main className="app__card">

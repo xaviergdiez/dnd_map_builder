@@ -794,6 +794,71 @@
   color: #f1e8ff;
   border-color: rgba(216, 180, 254, 0.7);
 }
+/* An event card's scene, and the party's choices under it. */
+.bm-sprung .bm-scene {
+  font-style: italic;
+  font-size: 15px;
+}
+.bm-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+/* Morale, under the Contacts tool. */
+.bm-morale {
+  flex-basis: 100%;
+  margin-top: var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-left: 3px solid #e67e22;
+  background: rgba(230, 126, 34, 0.08);
+}
+.bm-morale h4 { margin: 0 0 6px; }
+.bm-morale__list, .bm-morale__due {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+}
+.bm-morale__list li, .bm-morale__due li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+.bm-morale__name { min-width: 140px; }
+/* The quest the generator laid, for the DM. */
+.bm-quest {
+  margin: 0 0 var(--space-md);
+  padding: var(--space-sm) var(--space-lg);
+  border: var(--border-width) solid var(--color-border);
+  border-left: 10px solid var(--color-gold);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-card);
+}
+.bm-quest h4 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+}
+.bm-quest .bm-sechead > span {
+  display: flex;
+  gap: var(--space-xs);
+}
+.bm-quest__brief {
+  margin: 6px 0;
+  font-style: italic;
+}
+.bm-quest__goals {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
 /* A panel under the map, rather than over it. */
 .bm-stage + .bm-gen {
   margin-top: var(--space-md);

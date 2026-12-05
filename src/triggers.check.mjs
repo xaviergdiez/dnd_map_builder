@@ -166,3 +166,53 @@ const base = {
 }
 
 console.log('triggers OK');
+
+/* ---- event cards ---- */
+{
+  const { EVENT_PRESETS, applyEventPreset, readChoice, choiceActs, MAX_CHOICES } = await import('./triggers.js');
+  const { chooseEvent } = await import('./triggerfire.js');
+  assert.ok(EVENT_PRESETS.length >= 5);
+  for (const p of EVENT_PRESETS) {
+    assert.ok(p.scene && p.choices.length >= 2 && p.choices.length <= MAX_CHOICES, `${p.id} asks something`);
+    for (const c of p.choices) {
+      const r = readChoice(c);
+      assert.ok(r.outcome, `${p.id}: ${c.label} leads somewhere`);
+      if (r.noise) assert.ok(NOISE.some((n) => n.id === r.noise), `${p.id}: a noise the map knows`);
+      if (r.light) assert.ok(LIGHTING_PRESETS.some((n) => n.id === r.light), `${p.id}: a light the map knows`);
+      if (r.obscure) assert.ok(OBSCURING.some((n) => n.id === r.obscure), `${p.id}: a cloud the map knows`);
+      if (r.hazard) assert.ok(HAZARD_TYPES.some((n) => n.id === r.hazard), `${p.id}: a hazard the map knows`);
+    }
+  }
+  assert.equal(readChoice(null), null);
+  assert.equal(readChoice({ label: '' }).label, 'Choice', 'a label being retyped keeps its choice');
+  assert.equal(readChoice({ label: 'x', doors: 'explode' }).doors, '');
+  assert.equal(choiceActs(readChoice({ label: 'x' })), false);
+  assert.equal(choiceActs(readChoice({ label: 'x', obscure: 'medium' })), true);
+  const t = applyEventPreset({ ...newTrigger(1), cells: ['2,2'] }, 'strange_fountain');
+  assert.equal(t.choices.length, 3);
+  assert.deepEqual(t.cells, ['2,2']);
+  assert.equal(readTrigger({ ...t, choices: Array(9).fill({ label: 'c' }) }).choices.length, MAX_CHOICES);
+  assert.equal(readTrigger({ ...t, scene: 's'.repeat(900) }).scene.length, 500);
+  assert.equal(readMap(packMap(readMap({ floor: { '2,2': true }, triggers: [t] }))).triggers[0].choices.length, 3, 'kept with the map');
+
+  const floor = {};
+  for (let x = 1; x <= 6; x++) for (let y = 1; y <= 3; y++) floor[cellKey(x, y)] = true;
+  floor[cellKey(7, 2)] = true; floor[cellKey(8, 2)] = true;
+  const ev = applyEventPreset({ ...newTrigger(1), cells: [cellKey(2, 2)] }, 'sealed_sarcophagus');
+  const map = readMap({ cols: 12, rows: 6, floor, doors: { [cellKey(7, 2)]: { kind: 'wood', state: 'open' } },
+    contacts: { [cellKey(5, 2)]: { name: 'Wight', state: 'hidden' } }, triggers: [ev], fog: true, explored: {}, viewpoint: { x: 8, y: 2 } });
+  const s = springTriggers(map, { ...map, viewpoint: { x: 2, y: 2 } });
+  assert.equal(s.fired.length, 1);
+  const f = s.fired[0];
+  assert.ok(f.scene && f.choices.length === 3 && f.cells.length, 'an event card is told with its scene and choices');
+  assert.equal(s.map.contacts[cellKey(5, 2)].state, 'hidden', 'going off, an event does nothing but ask');
+  const forced = chooseEvent(s.map, f, 0);
+  assert.equal(forced.map.contacts[cellKey(5, 2)].state, 'seen', 'forcing the lid brings out what waits');
+  assert.equal(forced.told.chosen, true);
+  assert.match(forced.told.name, /Force the lid/);
+  assert.equal(chooseEvent(s.map, f, 2).map.contacts[cellKey(5, 2)].state, 'hidden', 'leaving it changes nothing');
+  assert.equal(chooseEvent(s.map, f, 9).told, null);
+  const plain = springNow(map, readTrigger({ ...newTrigger(2), cells: [cellKey(2, 2)] }));
+  assert.equal(plain.fired[0].choices, undefined);
+  console.log('event cards OK');
+}

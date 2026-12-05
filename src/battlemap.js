@@ -32,6 +32,7 @@ import { rangeBand, RANGE_EFFECT, FEET_PER_SQUARE, coverDegree, CONE_HALF_ANGLE_
 import { spriteRole } from './spritesheet.js';
 import { readTriggers, rearmAll } from './triggers.js';
 import { readSketch } from './sketchplan.js';
+import { readQuest, freshQuest } from './missions.js';
 
 /* ------------------------------ themes ------------------------------ */
 
@@ -354,7 +355,10 @@ export const EMPTY_MAP = {
   triggers: [],
   /* What the DM drew to make this map (sketchplan.js): strokes, the layout
      and the seed, kept so the map can be made again. null when there is none. */
-  sketch: null
+  sketch: null,
+  /* A QUEST laid on the map by the generator (missions.js): the briefing to
+     read out, the DM's note, and the goals to tick off. null for none. */
+  quest: null
 };
 
 // ~1.5MB of base64, which is a 768px JPEG with room to spare. Past this a
@@ -855,7 +859,8 @@ export function readMap(m) {
     })(),
     floor, doors, cover, hazards, obscuring, markers, explored, contacts, ground, light, walls,
     triggers: readTriggers(src.triggers),
-    sketch: readSketch(src.sketch)
+    sketch: readSketch(src.sketch),
+    quest: readQuest(src.quest)
   };
 }
 
@@ -964,6 +969,15 @@ export function readContact(v) {
   // one: most contacts are Medium, and a record per goblin should stay short.
   const size = Math.round(Number(v.size));
   if (Number.isFinite(size) && size > 1) out.size = Math.min(6, size);
+  /* MORALE (morale.js), kept on the contact and written only when set: how
+     hurt it is, as the DM marks it, whether it leads, whether it never
+     flees, whether it is fleeing, and which morale saves it has made. */
+  if (v.hurt === 'bloodied' || v.hurt === 'down') out.hurt = v.hurt;
+  if (v.leader) out.leader = true;
+  if (v.fearless) out.fearless = true;
+  if (v.fleeing) out.fleeing = true;
+  const tested = (Array.isArray(v.tested) ? v.tested : []).filter((r) => ['bloodied', 'leader', 'losses'].includes(r));
+  if (tested.length) out.tested = [...new Set(tested)];
   return out;
 }
 
@@ -1170,12 +1184,13 @@ export function setStartRoom(map, pos) {
 export function startPlay(map) {
   const m = readMap(map);
   if (!m.start || !m.floor[cellKey(m.start.x, m.start.y)]) {
-    return { fog: true, explored: {}, viewpoint: null, triggers: rearmAll(m.triggers) };
+    return { fog: true, explored: {}, viewpoint: null, triggers: rearmAll(m.triggers), quest: freshQuest(m.quest) };
   }
   const explored = {};
   for (const c of regionAt(m, m.start)) explored[cellKey(c.x, c.y)] = true;
   // Every trap set again: last session's sprung pit is tonight's.
-  return { fog: true, explored, viewpoint: { x: m.start.x, y: m.start.y }, triggers: rearmAll(m.triggers) };
+  // Tonight's quest starts with nothing done.
+  return { fog: true, explored, viewpoint: { x: m.start.x, y: m.start.y }, triggers: rearmAll(m.triggers), quest: freshQuest(m.quest) };
 }
 
 /* What a click on a door does in play: the patch to write, or null when there
