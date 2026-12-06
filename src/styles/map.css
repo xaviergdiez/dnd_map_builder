@@ -827,6 +827,23 @@
   margin: 2px 0;
 }
 .bm-morale__name { min-width: 140px; }
+/* A quest the DM is writing, in the Generate panel. */
+.bm-ownquest {
+  margin: var(--space-xs) 0 var(--space-sm);
+  padding: var(--space-sm) var(--space-md);
+  border-left: 6px solid var(--color-gold);
+  background: var(--color-surface-alt);
+  border-radius: var(--radius-sm);
+}
+.bm-ownquest .bm-ta { width: 100%; margin: 2px 0 6px; }
+.bm-ownquest__h {
+  display: block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
 /* The quest the generator laid, for the DM. */
 .bm-quest {
   margin: 0 0 var(--space-md);

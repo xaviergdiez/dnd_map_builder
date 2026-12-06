@@ -118,3 +118,51 @@ assert.equal(readQuest({ type: 'nope' }), null);
 }
 
 console.log('missions.check: ok');
+
+/* ---- custom quests ---- */
+{
+  const { readCustomQuest, readCustomQuests, saveCustomQuest, dropCustomQuest, blankCustomQuest, MAX_CUSTOM_QUESTS } = await import('./missions.js');
+  assert.equal(readCustomQuest(null), null);
+  assert.equal(readCustomQuest({ title: '  ' }), null, 'a quest needs a name');
+  const c = readCustomQuest({ title: 'Steal the idol', brief: 'Take it.', gm: 'Mind the boulder.', goals: 'Find the idol\n\nGet out\n',
+    place: 'far', marker: 'treasure', label: 'The idol', guard: 'Temple guardian', trap: 'A boulder rolls. DC 15 Dex.', when: 'entered' });
+  assert.deepEqual(c.goals, ['Find the idol', 'Get out'], 'goals one a line');
+  assert.match(c.id, /^cq/);
+  assert.equal(readCustomQuest({ ...c, place: 'moon', marker: 'dragon', count: 99 }).place, 'deepest');
+  assert.equal(readCustomQuest({ ...c, marker: 'dragon' }).marker, 'objective');
+  assert.equal(readCustomQuest({ ...c, place: 'spread', count: 99 }).count, 5);
+
+  const q = placeQuest(gen, { type: 'custom', custom: c, seed: 'x' });
+  assert.equal(q.quest.type, 'custom');
+  assert.equal(q.quest.title, 'Steal the idol');
+  assert.deepEqual(q.quest.goals.map((g) => g.label), ['Find the idol', 'Get out']);
+  const idol = Object.entries(q.markers).find(([, m]) => m.label === 'The idol');
+  assert.ok(idol && idol[1].type === 'treasure');
+  assert.ok(Object.values(q.contacts).some((x) => x.name === 'Temple guardian'));
+  assert.equal(q.triggers.length, 1);
+  assert.equal(q.triggers[0].when, 'entered');
+  assert.ok(q.triggers[0].contacts, 'the trap brings out its guard');
+  assert.ok(q.triggers[0].cells.includes(idol[0]), 'the trap is on the objective’s room');
+  assert.ok(gen.floor[`${q.start.x},${q.start.y}`]);
+  assert.equal(readMap({ floor: gen.floor, quest: q.quest }).quest.type, 'custom', 'the map keeps a custom quest');
+
+  const sp = placeQuest(gen, { type: 'custom', custom: { ...c, place: 'spread', count: 3, goals: [], guard: '', trap: '' }, seed: 'x' });
+  assert.equal(Object.values(sp.markers).filter((m) => /^The idol \d of 3$/.test(m.label)).length, 3);
+  assert.equal(sp.quest.goals.length, 4, 'with no goals written: one a find, and getting back');
+  assert.equal(sp.triggers.length, 0);
+  const none = placeQuest(gen, { type: 'custom', custom: { ...c, place: 'none' } });
+  assert.deepEqual(none.markers, {}); assert.ok(none.start, 'text only still picks the starting room');
+  assert.equal(placeQuest(gen, { type: 'custom', custom: { title: '' } }), null);
+
+  let lib = saveCustomQuest([], c);
+  assert.equal(lib.length, 1);
+  lib = saveCustomQuest(lib, { ...c, title: 'Steal the golden idol' });
+  assert.equal(lib.length, 1, 'saved over itself by id');
+  assert.equal(lib[0].title, 'Steal the golden idol');
+  lib = saveCustomQuest(lib, blankCustomQuest());
+  assert.equal(lib.length, 2);
+  assert.equal(dropCustomQuest(lib, c.id).length, 1);
+  assert.equal(readCustomQuests([c, c, null, { title: '' }]).length, 1);
+  assert.equal(readCustomQuests(Array.from({ length: 40 }, (_, i) => ({ id: `cq${i}aa`, title: `Q${i}` }))).length, MAX_CUSTOM_QUESTS);
+  console.log('custom quests: ok');
+}
